@@ -64,8 +64,13 @@ jobs:
           git config user.name "Michael W. Kearney"
           git config user.email "13401460+mkearney@users.noreply.github.com"
           git add docs artifacts/nfl history/nfl
-          git diff --cached --quiet || git commit -m "Live update (nfl) $(date -u '+%F %H:%M')"
-          git pull --rebase --autostash
+          git diff --cached --quiet && exit 0
+          git commit -q -m "Live update (nfl) $(date -u '+%F %H:%M')"
+          # if main moved while this ran, keep this run's data and rebuild the page shells from the newest code
+          git pull --rebase -X theirs --autostash
+          python -m hike2vec site
+          git add docs
+          git diff --cached --quiet || git commit -q -m "Page shells"
           git push
 
   deploy:
