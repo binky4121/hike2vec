@@ -1,0 +1,133 @@
+"""Link previews: page summaries and 1200x630 share images built from the day's data.
+
+Crawlers (iMessage, Slack, X, Discord) read static <meta> tags and never run the app, so every publish rewrites
+them: site.py puts the summary in the description and Open Graph tags, and this module draws
+docs/<league>/share.png (league, date, the headline, the top five) and docs/share.png. Fonts are bundled
+(hike2vec/fonts, Inter, SIL OFL) so local runs and CI draw the same image.
+
+The site's address comes from HIKE2VEC_SITE_URL (default: the GitHub Pages address). Set it, and add docs/CNAME,
+once the site has its own domain.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+from pathlib import Path
+
+from .config import SITE_ROOT
+
+SITE_URL = os.environ.get("HIKE2VEC_SITE_URL", "https://mkearney.github.io/hike2vec").rstrip("/")
+W, H = 1200, 630
+FONTS = Path(__file__).resolve().parent / "fonts"
+C = {"bg": "#f6f6f4", "surface": "#fcfcfb", "line": "#e3e2de", "text": "#111111", "text2": "#52514e",
+     "text3": "#8e8d86", "accent": "#2a78d6", "ball": "#9c4f26"}
+NAMES = {"nfl": "NFL"}
+
+
+def _load(league: str, name: str):
+    try:
+        return json.loads((SITE_ROOT / league / "data" / name).read_text())
+    except Exception:
+        return None
+
+
+def _iso(updated):
+    try:
+        return dt.datetime.strptime(str(updated).replace(" UTC", ""), "%Y-%m-%d %H:%M").strftime("%Y-%m-%dT%H:%M:00Z")
+    except ValueError:
+        return None
+
+
+def _pct(p: float) -> str:
+    return "<1%" if p < 0.005 else f"{round(100 * p)}%"
+
+
+def summary(league: str) -> dict:
+    r = _load(league, "ratings.json")
+    out = {"league": league, "top": [], "headline": None, "updated": None, "stamp": None}
+    base = ("NFL power ratings, game forecasts, quarterback and player values, team styles, and playoff odds, "
+            "updated as games finish.")
+    if not r or not r.get("teams"):
+        out["desc"] = base
+        return out
+    d = dt.date.fromisoformat(r["updated"][:10])
+    out["updated"] = f"{d:%b} {d.day}, {d.year}"
+    out["stamp"] = f"{d:%Y%m%d}"
+    out["iso"] = _iso(r["updated"])
+    out["label"] = r.get("label")
+    out["top"] = [{"rank": t["rank"], "team": t["team"], "power": t.get("power"), "logo": t.get("logo")}
+                  for t in sorted(r["teams"], key=lambda t: t["rank"])[:5]]
+    no1 = out["top"][0]["team"]
+    fav = max(r["teams"], key=lambda t: t.get("p_champ") or 0)
+    if fav.get("p_champ"):
+        out["headline"] = f"Super Bowl favorite: {fav['team']}, {_pct(fav['p_champ'])}"
+        fact = (f"No. 1 today and the Super Bowl favorite: {no1} ({_pct(fav['p_champ'])})." if fav["team"] == no1
+                else f"No. 1 today: {no1}. Super Bowl favorite: {fav['team']} ({_pct(fav['p_champ'])}).")
+    else:
+        out["headline"] = f"No. 1 today: {no1}"
+        fact = f"No. 1 today: {no1}."
+    out["desc"] = f"{base} {fact}"
+    return out
+
+
+def build_summaries() -> dict:
+    from .site import LEAGUES
+    s = {lg: summary(lg) for lg in LEAGUES}
+    first = next(iter(s.values()))
+    s["home"] = {"desc": "Football power ratings, game forecasts, quarterback values, and playoff odds, updated as games "
+                         "finish, from free public data.", "stamp": first.get("stamp"), "iso": first.get("iso"),
+                 "updated": first.get("updated")}
+    return s
+
+
+# ------------------------------------------------------------------ drawing
+def _font(weight: str, size: int):
+    from PIL import ImageFont
+    try:
+        return ImageFont.truetype(str(FONTS / f"Inter-{weight}.otf"), size)
+    except OSError:
+        return ImageFont.load_default(size)
+
+
+def _card(S: dict, title: str, sub: str, path: Path):
+    from PIL import Image, ImageDraw
+    from .brand import draw_mark
+    img = Image.new("RGBA", (W, H), C["bg"])
+    d = ImageDraw.Draw(img)
+    x0 = 72
+    mw = draw_mark(img, x0, 64, 44, cut=C["bg"])
+    f_word = _font("ExtraBold", 44)
+    d.text((x0 + mw + 14, 60), "hike", font=f_word, fill=C["text"])
+    wx = x0 + mw + 14 + d.textlength("hike", font=f_word)
+    d.text((wx, 60), "2", font=f_word, fill=C["ball"])
+    d.text((wx + d.textlength("2", font=f_word), 60), "vec", font=f_word, fill=C["text"])
+    d.text((x0, 170), title, font=_font("ExtraBold", 64), fill=C["text"])
+    d.text((x0, 252), sub, font=_font("Medium", 30), fill=C["text2"])
+    if S.get("headline"):
+        d.text((x0, 312), S["headline"], font=_font("SemiBold", 30), fill=C["accent"])
+    if S.get("top"):
+        y = 380
+        d.text((x0, y), "TOP 5 TODAY", font=_font("SemiBold", 22), fill=C["text3"])
+        y += 36
+        for t in S["top"]:
+            d.text((x0, y), f"{t['rank']}. {t['team']}", font=_font("SemiBold", 28), fill=C["text"])
+            if t.get("power") is not None:
+                d.text((x0 + 420, y), f"{t['power']:+.1f}", font=_font("Medium", 28), fill=C["text2"])
+            y += 38
+    img.convert("RGB").save(path, optimize=True)
+
+
+def build() -> dict:
+    from .site import LEAGUES
+    S = build_summaries()
+    try:
+        for lg in LEAGUES:
+            s = S[lg]
+            sub = " · ".join(x for x in (s.get("label"), s.get("updated")) if x)
+            _card(s, f"{NAMES[lg]} power ratings", sub or "Ratings and forecasts", SITE_ROOT / lg / "share.png")
+        first = S[next(iter(LEAGUES))]
+        _card(first, "Football ratings and forecasts", "NFL power ratings, forecasts and playoff odds", SITE_ROOT / "share.png")
+    except Exception as e:  # images are optional
+        print(f"  share images: {e}")
+    return S

@@ -1,0 +1,342 @@
+"""Static page shells: docs/index.html (choose a league) and docs/<league>/index.html (the app).
+
+Every league shares docs/assets/app.js + style.css; each league's data lives in docs/<league>/data/.
+Each publish rewrites these pages so link previews stay current: the day's summary goes into the description and
+Open Graph / Twitter tags, next to a share image drawn from the same data (share.py).
+Run ``python -m hike2vec site`` after changing this file (every publish does it too).
+"""
+from __future__ import annotations
+
+import html
+import json
+
+from .config import SITE_ROOT
+
+from . import brand
+
+LOGO = brand.mark() + brand.wordmark()          # the logo: ⟨football⟩ hike2vec
+ICON = brand.favicon()
+FONTS_CSS = ("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500"
+             "&display=swap")
+# Optional analytics snippet for the page head (e.g. Cloudflare Web Analytics), from HIKE2VEC_ANALYTICS.
+import os as _os
+ANALYTICS = _os.environ.get("HIKE2VEC_ANALYTICS", "")
+
+
+def asset_v(name: str) -> str:
+    """Content hash for a shared asset, so browsers fetch the new file as soon as it changes (no stale CSS/JS)."""
+    import hashlib
+    f = SITE_ROOT / "assets" / name
+    return hashlib.sha1(f.read_bytes()).hexdigest()[:10] if f.exists() else "0"
+
+
+ABOUT = {"nfl": "National Football League"}
+
+
+def structured(*, title: str, desc: str, url: str, image: str | None, S: dict, league: str | None) -> dict:
+    """schema.org graph: the site, this page (exact update time, image, what it's about) and, on a league page,
+    today's top five as a ranked list of teams. The app rewrites the time and the list from the data it loads."""
+    from .share import SITE_URL
+    site_id = f"{SITE_URL}/#website"
+    graph_extra: list[dict] = []
+    page = {"@type": "WebPage", "@id": f"{url}#webpage", "url": url, "name": title, "description": desc,
+            "inLanguage": "en", "isPartOf": {"@id": site_id}}
+    if S.get("iso"):
+        page["dateModified"] = S["iso"]
+    if image:
+        page["primaryImageOfPage"] = {"@type": "ImageObject", "url": image, "width": 1200, "height": 630}
+    if league:
+        page["about"] = {"@type": "SportsOrganization", "name": ABOUT[league]}
+        data_url = f"{SITE_URL}/{league}/data/ratings.json"
+        graph_extra.append({"@type": "Dataset", "@id": f"{url}#ratings", "name": f"hike2vec {ABOUT[league]} power ratings",
+                            "description": f"Daily power ratings for every team in the {ABOUT[league]}: power, adjusted offense and "
+                                           "defense, EPA per play, the starting quarterback, strength of schedule and playoff odds.",
+                            "url": url, "isAccessibleForFree": True, "creator": {"@id": site_id},
+                            **({"dateModified": S["iso"]} if S.get("iso") else {}),
+                            "distribution": [{"@type": "DataDownload", "encodingFormat": "application/json", "contentUrl": data_url}]})
+        if S.get("top"):
+            page["mainEntity"] = {"@type": "ItemList", "name": "Power ratings: top 5", "itemListOrder": "https://schema.org/ItemListOrderAscending",
+                                  "numberOfItems": len(S["top"]), "itemListElement": [
+                                      {"@type": "ListItem", "position": t["rank"], "item": {"@type": "SportsTeam", "name": t["team"]}}
+                                      for t in S["top"]]}
+    else:
+        page["about"] = [{"@type": "SportsOrganization", "name": n} for n in ABOUT.values()]
+    site = {"@type": "WebSite", "@id": site_id, "url": f"{SITE_URL}/", "name": "hike2vec",
+            "description": "Football ratings and forecasts from free public data.", "inLanguage": "en"}
+    return {"@context": "https://schema.org", "@graph": [site, page, *graph_extra]}
+
+
+def head(*, title: str, desc: str, path: str, root: str, img: str | None, stamp: str | None, img_alt: str,
+         modified: str | None = None, home: bool = False, S: dict | None = None, league: str | None = None) -> str:
+    """<head> with everything link previews and browsers read: description, canonical URL, Open Graph and Twitter
+    card tags (the day's summary and share image, versioned by date so platforms refetch), icons, theme color and
+    a small schema.org record."""
+    from .share import SITE_URL
+    def e(x: str) -> str:  # attributes are double-quoted: escape &, <, > and " (apostrophes stay readable)
+        return html.escape(x, quote=False).replace('"', "&quot;")
+    url = f"{SITE_URL}/{path}"
+    image = f"{SITE_URL}/{img}" + (f"?v={stamp}" if stamp else "") if img else None
+    ld = structured(title=title, desc=desc, url=url, image=image, S=S or {}, league=league)
+    og_img = (f'''
+  <meta property="og:image" content="{e(image)}">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="{e(img_alt)}">
+  <meta name="twitter:image" content="{e(image)}">
+  <meta name="twitter:image:alt" content="{e(img_alt)}">''' if image else "")
+    return f'''<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{e(title)}</title>
+  <meta name="description" content="{e(desc)}">
+  <link rel="canonical" href="{e(url)}">
+  <meta name="robots" content="index, follow, max-image-preview:large">
+  <script>document.documentElement.classList.add("js")</script>
+  <meta name="theme-color" content="#f6f6f4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#121211" media="(prefers-color-scheme: dark)">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="hike2vec">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:title" content="{e(title)}">
+  <meta property="og:description" content="{e(desc)}">
+  <meta property="og:url" content="{e(url)}">
+  <meta name="twitter:card" content="{"summary_large_image" if image else "summary"}">
+  <meta name="twitter:title" content="{e(title)}">
+  <meta name="twitter:description" content="{e(desc)}">{og_img}
+  <link rel="icon" href="{ICON}" type="image/svg+xml">
+  <link rel="icon" href="{root}assets/icon-32.png" sizes="32x32" type="image/png">
+  <link rel="apple-touch-icon" href="{root}assets/apple-touch-icon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="{FONTS_CSS}" rel="stylesheet">
+  <link rel="stylesheet" href="{root}assets/style.css?v={asset_v("style.css")}">
+  <script type="application/ld+json" id="ld">{json.dumps(ld, ensure_ascii=False).replace("</", "<\\/")}</script>
+  {ANALYTICS}
+</head>
+'''
+
+
+THEME_BTN = ('<button class="icon-btn" id="theme" title="Toggle theme" aria-label="Toggle dark mode"><svg viewBox="0 0 24 24" '
+             'width="16" height="16" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/>'
+             '<path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg></button>')
+LEAGUES = {
+    "nfl": {"name": "NFL", "full": "the NFL", "src": "ESPN",
+            "blurb": "Ratings, quarterbacks, players, forecasts and playoff odds."},
+}
+PRO_LEAGUES = ("nfl",)
+NAV = [("ratings", "Ratings"), ("players", "Players"), ("playoffs", "Playoffs"), ("matchup", "Matchup Lab"),
+       ("games", "Games"), ("styles", "Styles"), ("method", "Method")]
+
+
+def nav(league: str) -> str:
+    return "\n".join(f'        <a href="#/{k}" data-route="{k}">{v}</a>' for k, v in NAV)
+
+
+def switcher(league: str) -> str:
+    if len(LEAGUES) < 2:
+        return ""
+    return ('<nav class="leagues" aria-label="League">' + "".join(
+        f'<a href="../{lg}/"{" class=\"on\" aria-current=\"page\"" if lg == league else ""}>{L["name"]}</a>'
+        for lg, L in LEAGUES.items()) + "</nav>")
+
+
+def _modified(S: dict) -> str | None:
+    return f"{S['stamp'][:4]}-{S['stamp'][4:6]}-{S['stamp'][6:]}" if S.get("stamp") else None
+
+
+def league_page(league: str, S: dict | None = None) -> str:
+    from .share import summary
+    L = LEAGUES[league]
+    S = S or summary(league)
+    title = f"{L['name']} power ratings, forecasts and playoff odds · hike2vec"
+    has_img = (SITE_ROOT / league / "share.png").exists()
+    alt = (f"hike2vec {L['name']} power ratings" + (f", updated {S['updated']}" if S.get("updated") else "")
+           + (f". {S['headline']}." if S.get("headline") else "")
+           + (" Top 5: " + ", ".join(t["team"] for t in S["top"]) + "." if S.get("top") else ""))
+    return head(title=title, desc=S["desc"], path=f"{league}/", root="../", img=f"{league}/share.png" if has_img else None,
+                stamp=S.get("stamp"), img_alt=alt, modified=_modified(S), S=S, league=league) + f"""<body data-league="{league}">
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <a class="brand" href="../" aria-label="hike2vec home">{LOGO}</a>
+      <nav class="nav" id="nav" aria-label="Sections">
+{nav(league)}
+      </nav>
+      <div class="top-right">
+        <span class="updated" id="updated"></span>
+        {switcher(league)}
+        {THEME_BTN}
+      </div>
+    </div>
+  </header>
+  <main class="wrap" id="app">{crawl_summary(league, S)}<div class="loading">Loading…</div></main>
+  <footer class="wrap footer">
+    <span>hike2vec · {L['full']} · refreshed daily · free public data: {L['src']}</span>
+    <a href="https://github.com/mkearney/hike2vec">source</a>
+  </footer>
+  <div id="tooltip" class="tooltip" role="tooltip"></div>
+  {brand.templates()}
+  <script src="../assets/app.js?v={asset_v("app.js")}"></script>
+</body>
+</html>
+"""
+
+
+def crawl_summary(league: str, S: dict) -> str:
+    """Today's full ratings table as plain HTML, for crawlers and AI agents that don't run JavaScript.
+    The app replaces it on load, and the "js" class hides it before then."""
+    from .share import _load
+    r = _load(league, "ratings.json")
+    if not r or not r.get("teams"):
+        return ""
+    L, e = LEAGUES[league], html.escape
+    f = lambda v, d=1: "" if v is None else f"{v:.{d}f}"  # noqa: E731
+    sg = lambda v: "" if v is None else (lambda x: f"{'+' if x > 0 else '−' if x < 0 else ''}{abs(x):.1f}")(round(v, 1))  # noqa: E731
+    rows = "".join(
+        f"<tr><td>{t['rank']}</td><td>{e(t['team'])}</td><td>{e(t.get('div') or '')}</td>"
+        f"<td>{t.get('w', '')}-{t.get('l', '')}{'-' + str(t['t']) if t.get('t') else ''}</td><td>{sg(t.get('power'))}</td>"
+        f"<td>{f(t.get('off'))}</td><td>{f(t.get('def'))}</td><td>{e(t.get('qb') or '')}</td><td>{sg(t.get('sos'))}</td></tr>"
+        for t in sorted(r["teams"], key=lambda t: t["rank"]))
+    return f"""<section class="crawl">
+    <h1>{L['name']} power ratings</h1>
+    <p>{e(S.get("desc", ""))}</p>
+    <p>Updated {e(str(r.get("updated", "")))}. Power is how many points a team would beat an average NFL team by on a neutral field (0 = average). Offense and defense are opponent-adjusted points scored and allowed per game. QB is the expected starter for the next game. SOS is the average Power of the opponents faced.</p>
+    <table><thead><tr><th>Rank</th><th>Team</th><th>Division</th><th>W-L</th><th>Power</th><th>Offense</th><th>Defense</th><th>QB</th><th>SOS</th></tr></thead>
+    <tbody>{rows}</tbody></table>
+    <p>Data: <a href="data/ratings.json">ratings.json</a>. Method: <a href="#/method">how it works</a>.</p>
+  </section>"""
+
+
+def _top5_html(S: dict) -> str:
+    if not S.get("top"):
+        return ""
+    e = html.escape
+    return "<b>Top 5 today</b>" + "".join(
+        f'<span class="row">{f"<img class=\"logo\" src=\"{e(t["logo"])}\" alt=\"\" loading=\"lazy\">" if t.get("logo") else ""}'
+        f'<span>{t["rank"]}. {e(t["team"])}</span></span>' for t in S["top"])
+
+
+HOW = [("vector", "Ratings", "Every play is worth expected points. Each team's offense and defense are re-solved from its games, adjusted for who it played."),
+       ("neural", "Game model", "A linear model and a small neural network turn ratings, the starting quarterback, rest, and travel into a margin."),
+       ("latent", "Team styles", "Factor analysis of play-by-play tendencies places every team in a style space and names its archetype."),
+       ("arc", "Forecasts", "Each game gets a margin and a win probability, graded on seasons the model never saw.")]
+
+
+def how_html() -> str:
+    return "".join(f'\n        <div class="how-item">{brand.art(k)}<div><h3>{t}</h3><p>{d}</p></div></div>' for k, t, d in HOW)
+
+
+def chooser_page(summaries: dict | None = None) -> str:
+    from .share import build_summaries
+    summaries = summaries or build_summaries()
+
+    def card(lg):
+        L = LEAGUES[lg]
+        return f"""
+        <a class="choice card" href="{lg}/" data-league="{lg}">
+          <span class="big">{L['name']}</span>
+          <span class="muted small">{L['blurb']}</span>
+          <span class="top5" id="top-{lg}">{_top5_html(summaries.get(lg, {}))}</span>
+          <span class="go">Open {L['name']} →</span>
+        </a>"""
+    cards = ('\n      <div class="group"><h2 class="choices-head">Pro</h2><div class="group-cards">'
+             + "".join(card(lg) for lg in LEAGUES) + "\n      </div></div>")
+    H = summaries.get("home", {})
+    alt = "hike2vec: football ratings and forecasts for the NFL" + "".join(
+        f". {LEAGUES[lg]['name']} top 3: " + ", ".join(t["team"] for t in summaries[lg]["top"][:3])
+        for lg in LEAGUES if summaries.get(lg, {}).get("top"))
+    first = next(iter(LEAGUES))
+    return head(title="hike2vec · Football ratings and forecasts", desc=H.get("desc", ""), path="", root="",
+                img="share.png" if (SITE_ROOT / "share.png").exists() else None, stamp=H.get("stamp"), img_alt=alt + ".",
+                modified=_modified(H), home=True, S=H) + f"""<body class="chooser">
+  <header class="topbar"><div class="wrap topbar-inner"><a class="brand" href="./" aria-label="hike2vec home">{LOGO}</a>
+    <div class="top-right" style="margin-left:auto">{THEME_BTN}</div></div></header>
+  <main class="wrap">
+    <section class="choose-hero">
+      {brand.mark("hero-mark")}
+      <h1>Football ratings and forecasts</h1>
+      <p class="sub">Every NFL team gets a new rating soon after each of its games ends. Every play since 2008 is scored in expected points, and the same models forecast games, value quarterbacks and skill players, and play out the rest of the season for playoff odds. All of it runs on free public data. Each forecast uses only what was known before kickoff, and the models are graded on seasons they never saw.</p>
+    </section>
+    <section class="choices" style="grid-template-columns:1fr">{cards}
+    </section>
+    <section class="how" aria-labelledby="how-head">
+      <h2 class="choices-head" id="how-head">How it works</h2>
+      <div class="how-grid">{how_html()}
+      </div>
+      <a class="how-more" href="{first}/#/method">Read the full method →</a>
+    </section>
+  </main>
+  <footer class="wrap footer"><span>hike2vec · free public data only</span><a href="https://github.com/mkearney/hike2vec">source</a></footer>
+  <script>
+  (() => {{
+    const root = document.documentElement;
+    try {{ const t = localStorage.getItem("hike2vec-theme"); if (t) root.dataset.theme = t; }} catch (e) {{}}
+    document.getElementById("theme").addEventListener("click", () => {{
+      const dark = root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+      root.dataset.theme = dark ? "light" : "dark";
+      try {{ localStorage.setItem("hike2vec-theme", root.dataset.theme); }} catch (e) {{}}
+    }});
+    const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({{"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}}[c]));
+    for (const lg of {json.dumps(list(LEAGUES))}) {{
+      fetch(lg + "/data/ratings.json", {{ cache: "no-cache" }}).then((r) => r.ok ? r.json() : null).then((d) => {{
+        if (!d) return;
+        document.getElementById("top-" + lg).innerHTML = "<b>Top 5 today</b>" + d.teams.slice(0, 5).map((t) =>
+          `<span class="row">${{t.logo ? `<img class="logo" src="${{esc(t.logo)}}" alt="" loading="lazy">` : ""}}<span>${{t.rank}}. ${{esc(t.team)}}</span></span>`).join("");
+      }}).catch(() => {{}});
+    }}
+  }})();
+  </script>
+</body>
+</html>
+"""
+
+
+def write():
+    from .share import build
+    summaries = build()
+    (SITE_ROOT / "index.html").write_text(chooser_page(summaries))
+    for lg in LEAGUES:
+        d = SITE_ROOT / lg
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "index.html").write_text(league_page(lg, summaries.get(lg)))
+    (SITE_ROOT / ".nojekyll").touch()
+    a = SITE_ROOT / "assets"
+    if not (a / "icon-512.png").exists():
+        brand.icons(a)
+    write_crawl_files(summaries)
+
+
+def write_crawl_files(summaries: dict):
+    """robots.txt, sitemap.xml and llms.txt (a plain-text guide for AI tools)."""
+    from .share import SITE_URL
+    (SITE_ROOT / "robots.txt").write_text(f"User-agent: *\nAllow: /\n\nSitemap: {SITE_URL}/sitemap.xml\n")
+    pages = [("", summaries.get("home", {}))] + [(f"{lg}/", summaries.get(lg, {})) for lg in LEAGUES]
+    urls = "".join(f"  <url><loc>{SITE_URL}/{p}</loc>" + (f"<lastmod>{S['iso']}</lastmod>" if S.get("iso") else "")
+                   + "<changefreq>hourly</changefreq></url>\n" for p, S in pages)
+    (SITE_ROOT / "sitemap.xml").write_text('<?xml version="1.0" encoding="UTF-8"?>\n'
+                                           f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n{urls}</urlset>\n')
+    lines = ["# hike2vec", "",
+             "> Daily NFL power ratings, game forecasts, quarterback and player values, team style identities and playoff "
+             "odds, built only from free public data (ESPN). Every forecast uses only what was known before kickoff, and "
+             "the models are graded on seasons they never saw, against closing betting lines.",
+             "", "## Leagues", ""]
+    for lg, L in LEAGUES.items():
+        S = summaries.get(lg, {})
+        top = ", ".join(f"{t['rank']}. {t['team']}" for t in S.get("top", []))
+        lines.append(f"- [{L['name']}]({SITE_URL}/{lg}/): {L['blurb']}" + (f" Top 5 on {S['updated']}: {top}." if top else ""))
+    lines += ["", "## Data (static JSON, rebuilt every morning and updated as games finish)", ""]
+    for lg, L in LEAGUES.items():
+        base = f"{SITE_URL}/{lg}/data"
+        lines.append(f"- {L['name']}: [ratings]({base}/ratings.json) (every team: power, adjusted offense and defense, EPA per "
+                     f"play, expected starting QB, SOS, playoff odds), [players]({base}/players.json), [games]({base}/games.json) "
+                     f"(forecasts and results), [playoffs]({base}/playoffs.json), [backtest]({base}/backtest.json)")
+    lines += ["", "## Definitions", "",
+              "- Power: points better than an average NFL team on a neutral field (0 = average), from a blend of a linear game "
+              "model and a small neural network, averaged over a round robin against every other team.",
+              "- EPA: expected points added, the change in expected points across a play.",
+              "- SOS: the average Power of the opponents a team has faced.",
+              "- Win probabilities: P(win) = Φ(predicted margin / σ).", "",
+              "## Source", "", "- [Code and full method](https://github.com/mkearney/hike2vec)", ""]
+    (SITE_ROOT / "llms.txt").write_text("\n".join(lines))

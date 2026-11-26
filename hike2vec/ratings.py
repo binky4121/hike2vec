@@ -1,0 +1,178 @@
+"""Team ratings, all point-in-time (each game sees only games played before its week):
+
+* Adjusted points and EPA: weighted ridge regressions of each team-game's points scored (and EPA per play,
+  pass and run EPA, success rate) on the team's offense, the opponent's defense and home field. Solved once per
+  week from that season's games so far, and once at the end of each season (the prior for the next one).
+* Elo: the classic football version (K = 20, margin-of-victory multiplier, a third of the way back to average
+  between seasons), on the points scale (25 Elo points = 1 point).
+* Dynamic (Kalman) rating: one number per team that drifts a little each week and a lot between seasons,
+  updated by every margin.
+"""
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+
+from .config import regular_weeks
+from .epa import offense_plays
+
+POST_WK = {"Wild Card": 1, "Divisional": 2, "Conference": 3, "Super Bowl": 4}
+STATS = ["pts", "epa", "pass", "rush", "sr"]
+
+
+def week_index(games: pd.DataFrame) -> pd.Series:
+    rw = games["season"].map(regular_weeks)
+    post = games["round"].map(POST_WK).fillna(0)
+    return np.where(games["stype"] == 3, rw + post, games["week"]).astype(int)
+
+
+def team_games(games: pd.DataFrame, plays: pd.DataFrame) -> pd.DataFrame:
+    """One row per team per finished game: points for and against, and the offense's EPA by play type."""
+    g = games[games["home_pts"].notna()].copy()
+    g["wk"] = week_index(g)
+    o = offense_plays(plays)
+    agg = o.groupby(["event_id", "off"]).agg(
+        n=("epa", "size"), epa=("epa", "mean"), sr=("success", "mean"),
+        n_pass=("kind", lambda k: (k == "pass").sum()))
+    ps = o[o["kind"] == "pass"].groupby(["event_id", "off"])["epa"].mean().rename("pass")
+    rs = o[o["kind"] == "rush"].groupby(["event_id", "off"])["epa"].mean().rename("rush")
+    agg = agg.join(ps).join(rs).reset_index().rename(columns={"off": "team"})
+    rows = []
+    for side, opp, sgn in (("home", "away", 1), ("away", "home", -1)):
+        x = pd.DataFrame({"event_id": g["event_id"], "season": g["season"], "wk": g["wk"], "stype": g["stype"],
+                          "date": g["date"], "team": g[f"{side}_id"], "opp": g[f"{opp}_id"],
+                          "home": np.where(g["neutral"], 0, sgn), "pts": g[f"{side}_pts"], "opp_pts": g[f"{opp}_pts"]})
+        rows.append(x)
+    tg = pd.concat(rows, ignore_index=True)
+    tg = tg.merge(agg, on=["event_id", "team"], how="left")
+    return tg.sort_values(["date", "event_id", "team"]).reset_index(drop=True)
+
+
+def _ridge(tg: pd.DataFrame, teams: list[str], col: str, wcol: str | None, lam: float) -> tuple[dict, dict, float, float]:
+    """value ~ mu + off[team] + def[opp] + hfa*home, ridge on off/def. Returns off, def (allowed, + = worse), hfa, mu."""
+    d = tg[tg[col].notna()]
+    if not len(d):
+        return {t: 0.0 for t in teams}, {t: 0.0 for t in teams}, 0.0, 0.0
+    idx = {t: i for i, t in enumerate(teams)}
+    n, T = len(d), len(teams)
+    X = np.zeros((n, 2 * T + 2))
+    r = np.arange(n)
+    X[r, d["team"].map(idx).to_numpy()] = 1
+    X[r, T + d["opp"].map(idx).to_numpy()] = 1
+    X[:, 2 * T] = d["home"].to_numpy(float)
+    X[:, 2 * T + 1] = 1
+    y = d[col].to_numpy(float)
+    w = d[wcol].to_numpy(float) if wcol else np.ones(n)
+    w = np.nan_to_num(w)
+    A = X.T @ (X * w[:, None])
+    pen = np.full(2 * T + 2, lam * (np.median(w) if wcol else 1.0))
+    pen[2 * T:] = 1e-6
+    A[np.diag_indices_from(A)] += pen
+    b = X.T @ (w * y)
+    beta = np.linalg.solve(A, b)
+    off = {t: float(beta[i]) for t, i in idx.items()}
+    de = {t: float(beta[T + i]) for t, i in idx.items()}
+    return off, de, float(beta[2 * T]), float(beta[2 * T + 1])
+
+
+LAMBDA = {"pts": 2.5, "epa": 2.5, "pass": 3.0, "rush": 3.0, "sr": 2.5}
+WEIGHT = {"pts": None, "epa": "n", "pass": "n", "rush": "n", "sr": "n"}
+
+
+def solve(tg: pd.DataFrame, teams: list[str]) -> pd.DataFrame:
+    """Adjusted offense and defense for every stat from one set of team-games."""
+    out = pd.DataFrame({"team": teams})
+    for s in STATS:
+        off, de, hfa, mu = _ridge(tg, teams, s, WEIGHT[s], LAMBDA[s])
+        out[f"{s}_o"] = out["team"].map(off)
+        out[f"{s}_d"] = out["team"].map(de)
+        if s == "pts":
+            out.attrs["hfa"] = hfa
+            out.attrs["mu"] = mu
+    gp = tg.groupby("team").size()
+    out["gp"] = out["team"].map(gp).fillna(0).astype(int)
+    return out
+
+
+def snapshots(tg: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Point-in-time adjusted ratings before every week of every season (current season only), and each season's
+    final ratings (the prior for the next season)."""
+    snaps, finals = [], []
+    for s, d in tg.groupby("season"):
+        teams = sorted(set(d["team"]) | set(d["opp"]))
+        for wk in sorted(d["wk"].unique()):
+            past = d[d["wk"] < wk]
+            r = solve(past, teams) if len(past) else pd.DataFrame({"team": teams, **{f"{x}_{k}": 0.0 for x in STATS for k in "od"}, "gp": 0})
+            r["season"], r["wk"] = s, wk
+            snaps.append(r)
+        f = solve(d, teams)
+        f["season"] = s
+        f.attrs.clear()
+        finals.append(f)
+    return pd.concat(snaps, ignore_index=True), pd.concat(finals, ignore_index=True)
+
+
+# ------------------------------------------------------------------ Elo
+ELO_K, ELO_HFA, ELO_REVERT = 20.0, 48.0, 1 / 3
+
+
+def elo(games: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
+    """Pre-game Elo for both teams of every finished game, and the current ratings."""
+    g = games[games["home_pts"].notna()].sort_values("date")
+    R: dict[str, float] = {}
+    last_season = None
+    pre = []
+    for r in g.itertuples():
+        if r.season != last_season:
+            for t in R:
+                R[t] = 1505 + (R[t] - 1505) * (1 - ELO_REVERT)
+            last_season = r.season
+        h, a = R.get(r.home_id, 1505.0), R.get(r.away_id, 1505.0)
+        pre.append((r.event_id, h, a))
+        hfa = 0 if r.neutral else ELO_HFA
+        diff = h + hfa - a
+        exp = 1 / (1 + 10 ** (-diff / 400))
+        mov = r.home_pts - r.away_pts
+        res = 1.0 if mov > 0 else 0.0 if mov < 0 else 0.5
+        mult = np.log(abs(mov) + 1) * 2.2 / ((diff if mov > 0 else -diff) * 0.001 + 2.2)
+        k = ELO_K * mult
+        R[r.home_id] = h + k * (res - exp)
+        R[r.away_id] = a - k * (res - exp)
+    return pd.DataFrame(pre, columns=["event_id", "elo_h", "elo_a"]), R
+
+
+def elo_now(R: dict, season_rolled: bool) -> dict:
+    return {t: (1505 + (v - 1505) * (1 - ELO_REVERT)) if season_rolled else v for t, v in R.items()}
+
+
+# ------------------------------------------------------------------ Kalman
+KAL = {"obs_sd": 13.0, "week_sd": 0.9, "carry": 0.65, "season_sd": 3.0, "hfa": 2.0, "init_sd": 5.0}
+
+
+def kalman(games: pd.DataFrame, P: dict = KAL) -> tuple[pd.DataFrame, dict]:
+    g = games[games["home_pts"].notna()].sort_values("date")
+    M: dict[str, float] = {}
+    V: dict[str, float] = {}
+    last: dict[str, tuple[int, int]] = {}
+    pre = []
+    wk = week_index(g)
+    for (r, w) in zip(g.itertuples(), wk):
+        for t in (r.home_id, r.away_id):
+            if t not in M:
+                M[t], V[t] = 0.0, P["init_sd"] ** 2
+            elif last[t][0] != r.season:
+                M[t] *= P["carry"]
+                V[t] = V[t] * P["carry"] ** 2 + P["season_sd"] ** 2
+            else:
+                V[t] += P["week_sd"] ** 2 * max(1, w - last[t][1])
+            last[t] = (r.season, w)
+        h, a = r.home_id, r.away_id
+        pre.append((r.event_id, M[h], M[a], np.sqrt(V[h]), np.sqrt(V[a])))
+        y = r.home_pts - r.away_pts - (0 if r.neutral else P["hfa"])
+        s2 = V[h] + V[a] + P["obs_sd"] ** 2
+        e = y - (M[h] - M[a])
+        M[h] += V[h] / s2 * e
+        M[a] -= V[a] / s2 * e
+        V[h] -= V[h] ** 2 / s2
+        V[a] -= V[a] ** 2 / s2
+    return pd.DataFrame(pre, columns=["event_id", "kal_h", "kal_a", "kal_sd_h", "kal_sd_a"]), {"M": M, "V": V, "last": last}

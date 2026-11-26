@@ -1,0 +1,299 @@
+"""End to end: ESPN -> tables -> EPA -> ratings -> features -> models -> current state -> site JSON.
+
+Modes (python -m hike2vec <mode>):
+  daily     refresh the current season, rebuild everything from cached history, retrain nothing heavy
+  live      the same, used as games finish (identical here: an NFL refresh takes about a minute)
+  train     daily + refit the expected-points model and the live game models
+  backtest  train + season-ahead backtest of every model (re-chooses the blend weight and sigma)
+  all       backtest + publish
+  publish   re-export the site from the last run's cached state
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import math
+import pickle
+
+import numpy as np
+import pandas as pd
+
+from . import epa, espn, features, model, parse, players, playoffs, qb, ratings, style
+from .config import (ARTIFACTS, FIRST_SEASON, HIST, PROC, SITE_DATA, current_season, playoff_seeds, regular_weeks,
+                     today)
+
+STATE = PROC / "state.pkl"
+FORECASTS = HIST / "forecasts.parquet"
+LINES = HIST / "lines.parquet"
+INJ_OUT = {"Out", "Injured Reserve", "Doubtful", "Suspended", "Physically Unable to Perform", "Non Football Injury",
+           "Reserve/Injured", "Injured Reserve - Designated For Return"}
+
+
+def log(*a):
+    print(f"[{dt.datetime.now():%H:%M:%S}]", *a, flush=True)
+
+
+# ------------------------------------------------------------------ data
+def refresh(seasons: range, offline: bool = False) -> dict[int, list[dict]]:
+    events = {}
+    for s in seasons:
+        events[s] = espn.schedule(s, refresh=False if offline else None)
+        if offline:
+            continue
+        n = espn.fetch_summaries(events[s])
+        if n:
+            log(f"  {s}: fetched {n} new game summaries")
+        parse.parse_season(s, events[s])
+    return events
+
+
+def load_games(events: dict[int, list[dict]], seasons) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Finished games (parsed summaries) and every unplayed game of the current season (from the schedule)."""
+    G = parse.load("games", seasons)
+    sched = pd.DataFrame([e for s in seasons for e in events.get(s, [])])
+    sched["round"] = np.where(sched["stype"] == 3, sched["week"].map(espn.POST_ROUND), None)
+    done_ids = set(G["event_id"])
+    up = sched[~sched["event_id"].isin(done_ids) & ~sched["completed"] & (sched["season"] == max(seasons))].copy()
+    up["home_pts"] = np.nan
+    up["away_pts"] = np.nan
+    up["ot"] = False
+    # sched lines for upcoming games, stored so the benchmark grows over time
+    keep = ["event_id", "season", "stype", "week", "round", "date", "home_id", "away_id", "home_abbr", "away_abbr",
+            "home_pts", "away_pts", "neutral", "city", "state", "venue", "home_line", "total_line", "line_provider", "ot"]
+    up = up[[c for c in keep if c in up]]
+    # TBD playoff slots have placeholder team ids; drop them
+    up = up[up["home_id"].isin(playoffs.CONF) & up["away_id"].isin(playoffs.CONF)]
+    return G, up
+
+
+def store_lines(G: pd.DataFrame, up: pd.DataFrame) -> pd.DataFrame:
+    """Closing lines: from summaries (pickcenter) and from schedule odds captured before kickoff, kept in history/."""
+    old = pd.read_parquet(LINES) if LINES.exists() else pd.DataFrame(columns=["event_id", "home_line", "total_line", "line_provider"])
+    new = pd.concat([G[["event_id", "home_line", "total_line", "line_provider"]],
+                     up[["event_id", "home_line", "total_line", "line_provider"]]], ignore_index=True)
+    new = new[new["home_line"].notna()]
+    allx = pd.concat([old, new], ignore_index=True).drop_duplicates("event_id", keep="last")
+    allx["event_id"] = allx["event_id"].astype(str)
+    allx.to_parquet(LINES, index=False)
+    return allx
+
+
+# ------------------------------------------------------------------ current state helpers
+def team_meta(G: pd.DataFrame, events: dict) -> dict:
+    """Current names, abbreviations, colors and logos from the latest summaries."""
+    meta = {}
+    seasons = sorted(events)
+    for s in reversed(seasons):
+        files = sorted((espn.RAW / "summaries" / str(s)).glob("*.json.gz"))
+        for f in files[-80:]:
+            from .http import read_gz
+            js = read_gz(f)
+            for t in js["teams"]:
+                if t["id"] not in meta:
+                    meta[t["id"]] = {"id": t["id"], "abbr": t["abbr"], "name": t["name"], "team": t["nickname"],
+                                     "location": t["location"], "color": t.get("color"), "alt": t.get("alt"),
+                                     "logo": t.get("logo")}
+        if len(meta) >= 32:
+            break
+    for m in meta.values():
+        m["conf"] = playoffs.CONF.get(m["id"])
+        m["div"] = playoffs.DIV.get(m["id"])
+    return meta
+
+
+def slug(s: str) -> str:
+    import re
+    return re.sub(r"[^a-z0-9]+", "-", str(s).lower()).strip("-")
+
+
+def project_starters(book: qb.QBBook, hist: dict, injuries: list[dict], qg: pd.DataFrame, season: int,
+                     depth: dict) -> dict[str, dict]:
+    """Expected starting quarterback per team for the next game: the latest starter unless he's listed out, then
+    the depth chart, then whoever has thrown the most this season."""
+    out_ids = {i["id"] for i in injuries if i.get("status") in INJ_OUT}
+    status = {i["id"]: i.get("status") for i in injuries}
+    names = qg.groupby("passer_id")["name"].last().to_dict()
+    res = {}
+    for team in playoffs.TEAMS:
+        h = hist.get(team, [])
+        cand = []
+        if h:
+            cand.append(h[-1][1])
+        cand += [a["id"] for a in depth.get(team, [])]
+        cur = qg[(qg["season"] == season) & (qg["off"] == team)].groupby("passer_id")["db"].sum().sort_values(ascending=False)
+        cand += list(cur.index)
+        last = h[-1][1] if h else None
+        pick = next((c for c in cand if c not in out_ids), cand[0] if cand else None)
+        v, n = book.value(pick, season)
+        base = qb.baseline_now(book, hist, team, season)
+        res[team] = {"qb_id": pick, "qb_name": names.get(pick), "qb_val": v, "qb_n": n, "qb_base": base,
+                     "qb_delta": v - base if pick else 0.0, "usual_id": last, "usual_name": names.get(last),
+                     "usual_status": status.get(last) if last else None, "changed": bool(pick and last and pick != last)}
+    return res
+
+
+def team_states(snap_now: pd.DataFrame, finals: pd.DataFrame, season: int, elo_now: dict, kal: dict,
+                starters: dict, wk_now: int) -> pd.DataFrame:
+    """Every team's current feature vector (the inputs of a game played now, at a neutral site, on normal rest)."""
+    f = finals[finals["season"] == season - 1].set_index("team")
+    s = snap_now.set_index("team")
+    rows = []
+    for t in playoffs.TEAMS:
+        r = {"team": t}
+        for c in features.CUR:
+            r[c] = float(s.loc[t, c]) if t in s.index else 0.0
+            r["p_" + c] = float(f.loc[t, c]) if t in f.index else 0.0
+        r["gp"] = float(s.loc[t, "gp"]) if t in s.index else 0.0
+        r["elo"] = float(elo_now.get(t, 1505.0))
+        M, V, last = kal["M"], kal["V"], kal["last"]
+        m, v = M.get(t, 0.0), V.get(t, 25.0)
+        if t in last and last[t][0] != season:
+            m *= ratings.KAL["carry"]
+            v = v * ratings.KAL["carry"] ** 2 + ratings.KAL["season_sd"] ** 2
+        elif t in last:
+            v += ratings.KAL["week_sd"] ** 2 * max(0, wk_now - last[t][1])
+        r["kal"], r["kal_sd"] = m, math.sqrt(v)
+        st = starters.get(t, {})
+        r["qb_val"] = st.get("qb_val", qb.PRIOR)
+        r["qb_delta"] = st.get("qb_delta", 0.0)
+        r["rest"], r["travel"] = 7.0, 0.0
+        rows.append(r)
+    return pd.DataFrame(rows)
+
+
+def pair_table(states: pd.DataFrame, pairs: list[tuple[str, str]], home, playoff, wk, travel=None) -> pd.DataFrame:
+    S = states.set_index("team")
+    A = S.loc[[a for a, _ in pairs]].reset_index().add_prefix("a_")
+    B = S.loc[[b for _, b in pairs]].reset_index().add_prefix("b_")
+    t = pd.concat([A, B], axis=1)
+    t["home"] = np.broadcast_to(np.asarray(home, float), len(t)).copy()
+    t["playoff"] = float(playoff)
+    t["wk"] = float(wk)
+    if travel is not None:
+        t["b_travel"] = travel
+    return t
+
+
+def blend_predict(M: dict, meta: dict, t: pd.DataFrame) -> np.ndarray:
+    return meta["w_net"] * M["net"].predict(t) + (1 - meta["w_net"]) * M["linear"].predict(t)
+
+
+def margin_matrices(M, meta, states: pd.DataFrame, season: int, wk: int) -> dict[str, np.ndarray]:
+    from . import geo
+    T = playoffs.TEAMS
+    pairs = [(a, b) for a in T for b in T]
+    trav = np.array([geo.miles(geo.home_loc(b, season), geo.home_loc(a, season)) / 1000 for a, b in pairs])
+    out = {}
+    for key, home, po, w, tr in (("reg_home", 1.0, 0, wk, trav), ("reg_neutral", 0.0, 0, wk, None),
+                                 ("post_home", 1.0, 1, regular_weeks(season) + 2, trav),
+                                 ("post_neutral", 0.0, 1, regular_weeks(season) + 4, None)):
+        t = pair_table(states, pairs, home, po, w, tr)
+        out[key] = blend_predict(M, meta, t).reshape(len(T), len(T))
+        np.fill_diagonal(out[key], 0.0)
+    return out
+
+
+# ------------------------------------------------------------------ the run
+def run(mode: str = "daily"):
+    S_now = current_season()
+    seasons = range(FIRST_SEASON, S_now + 1)
+    log(f"hike2vec {mode}: seasons {seasons.start}-{seasons.stop - 1}")
+    events = refresh(seasons, offline=mode == "publish")
+    G, up = load_games(events, seasons)
+    lines = store_lines(G, up)
+    G = G.drop(columns=["home_line", "total_line", "line_provider"]).merge(lines, on="event_id", how="left")
+    log(f"  {len(G)} finished games, {len(up)} upcoming")
+
+    P = parse.load("plays", seasons)
+    P = epa.prepare(P, G)
+    ep_model = epa.load_model()
+    if ep_model is None or mode in ("train", "backtest", "all"):
+        log("  fitting expected points")
+        ep_model = epa.fit(P)
+    P = epa.add_epa(P, ep_model)
+
+    tg = ratings.team_games(G, P)
+    snaps, finals = ratings.snapshots(tg)
+    elo_pre, elo_R = ratings.elo(G)
+    kal_pre, kal = ratings.kalman(G)
+    qg = qb.qb_games(P, G)
+    qbp, book, hist = qb.pregame(qg, G)
+    log("  ratings, Elo, Kalman and quarterbacks done")
+
+    # current-week snapshot (all finished games of the current season) for every week still to come
+    cur_games = tg[tg["season"] == S_now]
+    teams_now = playoffs.TEAMS
+    snap_now = ratings.solve(cur_games, teams_now) if len(cur_games) else pd.DataFrame(
+        {"team": teams_now, **{c: 0.0 for c in features.CUR}, "gp": 0})
+    lg_mu = snap_now.attrs.get("mu", 21.5)
+    hfa_pts = snap_now.attrs.get("hfa", 1.5)
+    allG = pd.concat([G, up], ignore_index=True)
+    allG["wk"] = ratings.week_index(allG)
+    fut = allG[allG["home_pts"].isna() & (allG["season"] == S_now)]
+    extra = []
+    for wk in sorted(fut["wk"].unique()):
+        x = snap_now.copy()
+        x["season"], x["wk"] = S_now, wk
+        extra.append(x)
+    snaps_all = pd.concat([snaps] + extra, ignore_index=True).drop_duplicates(["season", "wk", "team"], keep="first")
+
+    # injuries, depth charts, projected starters
+    inj = espn.injuries() if mode != "publish" else []
+    depth = espn.depth_qbs(teams_now, S_now) if mode != "publish" else {}
+    starters = project_starters(book, hist, inj, qg, S_now, depth)
+    season_rolled = bool(len(G)) and G["season"].max() < S_now
+    elo_now = ratings.elo_now(elo_R, season_rolled)
+
+    # pre-game values for upcoming games
+    up_elo = pd.DataFrame({"event_id": up["event_id"], "elo_h": up["home_id"].map(elo_now), "elo_a": up["away_id"].map(elo_now)})
+    wk_now = int(fut["wk"].min()) if len(fut) else regular_weeks(S_now) + 5
+    st0 = team_states(snap_now, finals, S_now, elo_now, kal, starters, wk_now).set_index("team")
+    up_kal = pd.DataFrame({"event_id": up["event_id"], "kal_h": up["home_id"].map(st0["kal"]), "kal_a": up["away_id"].map(st0["kal"]),
+                           "kal_sd_h": up["home_id"].map(st0["kal_sd"]), "kal_sd_a": up["away_id"].map(st0["kal_sd"])})
+    up_qb = pd.concat([pd.DataFrame({"event_id": up["event_id"], "team": up[c],
+                                     "qb_id": up[c].map(lambda t: starters.get(t, {}).get("qb_id")),
+                                     "qb_val": up[c].map(lambda t: starters.get(t, {}).get("qb_val", qb.PRIOR)),
+                                     "qb_delta": up[c].map(lambda t: starters.get(t, {}).get("qb_delta", 0.0))})
+                       for c in ("home_id", "away_id")], ignore_index=True)
+    sides = features.side_frame(allG, snaps_all, finals, pd.concat([elo_pre, up_elo]), pd.concat([kal_pre, up_kal]),
+                                pd.concat([qbp, up_qb], ignore_index=True))
+    T = features.game_table(allG, sides)
+    lgt = G.assign(t=G["home_pts"] + G["away_pts"]).groupby("season")["t"].mean()
+    T["lg_total"] = T["season"].map(lambda s: lgt.get(s - 1, lgt.get(s, 44.0)))
+    log(f"  modelling table: {len(T)} games")
+
+    # models
+    M, meta = model.load_live()
+    bt_path = ARTIFACTS / "backtest.pkl"
+    if mode in ("backtest", "all") or not bt_path.exists():
+        log("  season-ahead backtest")
+        bt = model.backtest(T, S_now - 1)
+        bt, bmeta = model.add_blend(bt)
+        bt.to_pickle(bt_path)
+        summ = model.summarize(bt, model.sigma_line(bt))
+        (ARTIFACTS / "backtest.json").write_text(json.dumps(summ, indent=1, default=str))
+        meta = {**(meta or {}), **bmeta}
+    if M is None or mode in ("train", "backtest", "all"):
+        log("  training live models")
+        done = T[T["margin"].notna() & (T["season"] >= 2009)]
+        M = model.fit_all(done)
+        bmeta = json.loads((ARTIFACTS / "backtest.json").read_text())
+        bt = pd.read_pickle(bt_path)
+        _, bm = model.add_blend(bt)
+        meta = {**bm, "n_train": int(len(done)), "trained": str(today())}
+        model.save_live(M, meta)
+    # season-ahead model for this season's finished games (forecasts made without those games)
+    ahead_path = ARTIFACTS / f"ahead_{S_now}.pkl"
+    if ahead_path.exists() and mode not in ("train", "backtest", "all"):
+        M_ahead = pickle.loads(ahead_path.read_bytes())
+    else:
+        M_ahead = model.fit_all(T[T["margin"].notna() & (T["season"] >= 2009) & (T["season"] < S_now)])
+        ahead_path.write_bytes(pickle.dumps(M_ahead))
+    sigma = meta["sigma"]
+
+    state = dict(mode=mode, S_now=S_now, G=G, up=up, P=P, T=T, tg=tg, snaps=snaps, finals=finals, snap_now=snap_now,
+                 lg_mu=lg_mu, hfa_pts=hfa_pts, elo_now=elo_now, kal=kal, qg=qg, qbp=qbp, book=book, hist=hist,
+                 starters=starters, inj=inj, M=M, M_ahead=M_ahead, meta=meta, sigma=sigma, wk_now=wk_now, events=events)
+    from . import export
+    export.publish(state)
+    log("done")

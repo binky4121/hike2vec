@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://mkearney.github.io/hike2vec/sitemap.xml

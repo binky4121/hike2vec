@@ -1,0 +1,22 @@
+# hike2vec
+
+> Daily NFL power ratings, game forecasts, quarterback and player values, team style identities and playoff odds, built only from free public data (ESPN). Every forecast uses only what was known before kickoff, and the models are graded on seasons they never saw, against closing betting lines.
+
+## Leagues
+
+- [NFL](https://mkearney.github.io/hike2vec/nfl/): Ratings, quarterbacks, players, forecasts and playoff odds. Top 5 on Nov 26, 2026: 1. 49ers, 2. Bills, 3. Jaguars, 4. Chiefs, 5. Lions.
+
+## Data (static JSON, rebuilt every morning and updated as games finish)
+
+- NFL: [ratings](https://mkearney.github.io/hike2vec/nfl/data/ratings.json) (every team: power, adjusted offense and defense, EPA per play, expected starting QB, SOS, playoff odds), [players](https://mkearney.github.io/hike2vec/nfl/data/players.json), [games](https://mkearney.github.io/hike2vec/nfl/data/games.json) (forecasts and results), [playoffs](https://mkearney.github.io/hike2vec/nfl/data/playoffs.json), [backtest](https://mkearney.github.io/hike2vec/nfl/data/backtest.json)
+
+## Definitions
+
+- Power: points better than an average NFL team on a neutral field (0 = average), from a blend of a linear game model and a small neural network, averaged over a round robin against every other team.
+- EPA: expected points added, the change in expected points across a play.
+- SOS: the average Power of the opponents a team has faced.
+- Win probabilities: P(win) = Φ(predicted margin / σ).
+
+## Source
+
+- [Code and full method](https://github.com/mkearney/hike2vec)
