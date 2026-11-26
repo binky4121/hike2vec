@@ -272,12 +272,12 @@ def run(mode: str = "daily"):
         bt.to_pickle(bt_path)
         summ = model.summarize(bt, model.sigma_line(bt))
         (ARTIFACTS / "backtest.json").write_text(json.dumps(summ, indent=1, default=str))
+        (ARTIFACTS / "ablation.json").write_text(json.dumps(model.ablation(bt), indent=1))
         meta = {**(meta or {}), **bmeta}
     if M is None or mode in ("train", "backtest", "all"):
         log("  training live models")
         done = T[T["margin"].notna() & (T["season"] >= 2009)]
         M = model.fit_all(done)
-        bmeta = json.loads((ARTIFACTS / "backtest.json").read_text())
         bt = pd.read_pickle(bt_path)
         _, bm = model.add_blend(bt)
         meta = {**bm, "n_train": int(len(done)), "trained": str(today())}

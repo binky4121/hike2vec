@@ -1,0 +1,78 @@
+name: live
+
+# Every 15 minutes: a standard-library check of ESPN's scoreboard. Only when a game has ended that the site doesn't
+# have yet does it install dependencies, refresh (about a minute plus setup), commit, and redeploy.
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Refresh even if no new finals"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: hike2vec-refresh
+  cancel-in-progress: false
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    outputs:
+      updated: ${{ steps.check.outputs.updated }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Any new finals?
+        id: check
+        run: |
+          if [ "${{ inputs.force }}" = "true" ] || python -m hike2vec check; then
+            echo "updated=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "updated=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install
+        if: steps.check.outputs.updated == 'true'
+        run: pip install -r requirements.txt
+      - name: Restore data cache
+        if: steps.check.outputs.updated == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: data/nfl
+          key: hike2vec-data-nfl-${{ github.run_id }}
+          restore-keys: hike2vec-data-nfl-
+      - name: Live refresh
+        if: steps.check.outputs.updated == 'true'
+        run: python -m hike2vec live --nfl
+      - name: Save data cache
+        if: always() && steps.check.outputs.updated == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: data/nfl
+          key: hike2vec-data-nfl-${{ github.run_id }}
+      - name: Commit results
+        if: steps.check.outputs.updated == 'true'
+        run: |
+          git config user.name "Michael W. Kearney"
+          git config user.email "13401460+mkearney@users.noreply.github.com"
+          git add docs artifacts/nfl history/nfl
+          git diff --cached --quiet || git commit -m "Live update (nfl) $(date -u '+%F %H:%M')"
+          git pull --rebase --autostash
+          git push
+
+  deploy:
+    needs: live
+    if: ${{ needs.live.outputs.updated == 'true' }}
+    uses: ./.github/workflows/pages.yml
+    permissions:
+      contents: read
+      pages: write
+      id-token: write

@@ -1,0 +1,667 @@
+/* hike2vec front end: one static SPA for ratings, players, playoffs, the matchup lab, games, styles and method.
+   Each league's data lives in docs/<league>/data (body[data-league]): meta, ratings, teams/<slug>, players, players/<slug>,
+   games, playoffs, power_history, style, model + vectors (in-browser game model), backtest. Design shared with hoop2vec. */
+(() => {
+  "use strict";
+  const $ = (s, el = document) => el.querySelector(s);
+  const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+  const app = $("#app");
+  const tip = $("#tooltip");
+  const cache = {};
+  const LEAGUE = document.body.dataset.league || "nfl";
+  const LG = "NFL";
+
+  // ---------------------------------------------------------------- utils
+  async function get(name, optional = false) {
+    if (name in cache) return cache[name];
+    try {
+      const r = await fetch(`data/${name}`, { cache: "no-cache" });
+      if (!r.ok) throw new Error(`${name}: HTTP ${r.status}`);
+      return (cache[name] = await r.json());
+    } catch (e) {
+      if (optional) return (cache[name] = null);
+      throw e;
+    }
+  }
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const isNum = (v) => v !== null && v !== undefined && !Number.isNaN(v);
+  const fmt = (v, d = 1) => (isNum(v) ? Number(v).toFixed(d) : "–");
+  const sgn = (v, d = 1) => (isNum(v) ? (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(d) : "–");
+  const pct = (p, d = 0) => {
+    if (!isNum(p)) return "–";
+    const lim = d === 0 ? 0.99 : 0.999;
+    if (p > lim) return ">" + (100 * lim).toFixed(d) + "%";
+    if (p < 1 - lim && p > 0) return "<" + (100 * (1 - lim)).toFixed(d) + "%";
+    return (100 * p).toFixed(d) + "%";
+  };
+  const ord = (n) => { n = Math.round(n); const s = ["th", "st", "nd", "rd"], v = n % 100; return n + (s[(v - 20) % 10] || s[v] || s[0]); };
+  const slugify = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  const logo = (t, cls = "") => (t && t.logo ? `<img class="logo ${cls}" src="${esc(t.logo)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">` : `<span class="logo ${cls}"></span>`);
+  const art = (k) => { const t = document.getElementById("art-" + k); return t ? t.innerHTML : ""; };
+  const erf = (x) => { const t = 1 / (1 + 0.3275911 * Math.abs(x)); const y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x); return x >= 0 ? y : -y; };
+  const Phi = (z) => 0.5 * (1 + erf(z / Math.SQRT2));
+  const rec = (t) => `${t.w}-${t.l}${t.t ? "-" + t.t : ""}`;
+  const dateFmt = (d) => { const x = new Date(d); return isNaN(x) ? "" : x.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }); };
+  const timeFmt = (d) => { const x = new Date(d); return isNaN(x) ? "" : x.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }); };
+  function pctRank(values, v) {
+    if (!isNum(v)) return null;
+    let below = 0;
+    for (const x of values) if (x < v) below++;
+    return below / Math.max(values.length - 1, 1);
+  }
+  function heat(p, invert = false) {
+    if (p === null || p === undefined) return "";
+    if (invert) p = 1 - p;
+    const a = Math.abs(p - 0.5) * 2;
+    const col = p >= 0.5 ? "var(--heat-pos)" : "var(--heat-neg)";
+    return `background: color-mix(in srgb, ${col} ${Math.round(a * 24)}%, transparent)`;
+  }
+  function showTip(html, ev) {
+    tip.innerHTML = html; tip.classList.add("show");
+    tip.style.left = Math.min(ev.clientX + 14, innerWidth - tip.offsetWidth - 8) + "px";
+    tip.style.top = Math.min(ev.clientY + 14, innerHeight - tip.offsetHeight - 8) + "px";
+  }
+  const hideTip = () => tip.classList.remove("show");
+  const seg = (id, opts, cur) => `<div class="seg" id="${id}" role="group">${opts.map(([v, l]) => `<button data-v="${v}" class="${v === cur ? "on" : ""}">${esc(l)}</button>`).join("")}</div>`;
+  function onSeg(id, fn) {
+    $("#" + id).addEventListener("click", (e) => {
+      const b = e.target.closest("button"); if (!b) return;
+      $$(`#${id} button`).forEach((x) => x.classList.toggle("on", x === b)); fn(b.dataset.v);
+    });
+  }
+  // sortable table: cols = [{k, label, cls, title, fmt(row) -> html, val(row) -> sortable, asc}]
+  function sortTable(el, rows, cols, state, onChange) {
+    const key = state.sort, d = state.dir;
+    const col = cols.find((c) => c.k === key) || cols[0];
+    const val = col.val || ((r) => r[col.k]);
+    const sorted = rows.slice().sort((a, b) => {
+      const x = val(a), y = val(b);
+      if (typeof x === "string" || typeof y === "string") return d * String(x ?? "~").localeCompare(String(y ?? "~"));
+      return d * ((x ?? -1e9) - (y ?? -1e9));
+    });
+    const th = (c) => `<th data-k="${c.k}" class="${c.cls || ""} ${c.nosort ? "nosort" : ""} ${key === c.k ? "sorted" : ""}" title="${esc(c.title || "")}" scope="col">${c.label}${key === c.k ? (d > 0 ? " ↑" : " ↓") : ""}</th>`;
+    el.innerHTML = `<thead><tr>${cols.map(th).join("")}</tr></thead><tbody>${sorted.slice(0, state.limit || 9999).map((r, i) =>
+      `<tr>${cols.map((c) => `<td class="${c.cls || ""}">${c.fmt ? c.fmt(r, i) : esc(r[c.k] ?? "")}</td>`).join("")}</tr>`).join("")}</tbody>`;
+    $$("th", el).forEach((h) => h.addEventListener("click", () => {
+      const c = cols.find((x) => x.k === h.dataset.k);
+      if (!c || c.nosort) return;
+      if (state.sort === c.k) state.dir *= -1; else { state.sort = c.k; state.dir = c.asc ? 1 : -1; }
+      onChange();
+    }));
+  }
+  const heatCell = (rows, k, d, inv = false, signed = false) => {
+    const dist = rows.map((r) => r[k]).filter(isNum);
+    return (r) => `<span class="heat" style="${heat(pctRank(dist, r[k]), inv)}">${signed ? sgn(r[k], d) : fmt(r[k], d)}</span>`;
+  };
+
+  // ---------------------------------------------------------------- shared data
+  let TEAMS = {}, RATINGS = null, STYLE = null;
+  async function teams() {
+    if (RATINGS) return TEAMS;
+    RATINGS = await get("ratings.json");
+    RATINGS.teams.forEach((t) => { TEAMS[t.team] = t; });
+    const u = $("#updated"); if (u) u.textContent = `${RATINGS.label} · updated ${RATINGS.updated}`;
+    return TEAMS;
+  }
+  async function style() { if (!STYLE) STYLE = await get("style.json", true); return STYLE; }
+  const arch = (blk, i) => (STYLE && isNum(i) ? STYLE.names[blk].archetypes[i] : null);
+  const teamLink = (name, t = TEAMS[name]) => `<a href="#/team/${slugify(name)}" class="teamcell" title="${esc(t ? t.name : name)}">${logo(t)}<span class="nm">${esc(name)}</span></a>`;
+  const qbChip = (t) => {
+    if (!t.qb) return "";
+    const pts = t.qb_pts || 0;
+    const chip = Math.abs(pts) < 0.3 ? "" : pts < 0 ? `<span class="pill bad" title="Expected starter vs the team's recent starters, points per game">${sgn(pts)} pts</span>`
+      : `<span class="pill good" title="Expected starter vs the team's recent starters, points per game">${sgn(pts)} pts</span>`;
+    return `<span class="qbline">${esc(t.qb)} ${chip}</span>`;
+  };
+
+  // ---------------------------------------------------------------- theme & router
+  const root = document.documentElement;
+  try { const t = localStorage.getItem("hike2vec-theme"); if (t) root.dataset.theme = t; } catch (e) { /* storage blocked */ }
+  $("#theme").addEventListener("click", () => {
+    const dark = root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+    root.dataset.theme = dark ? "light" : "dark";
+    try { localStorage.setItem("hike2vec-theme", root.dataset.theme); } catch (e) { /* ignore */ }
+  });
+  const routes = { ratings: viewRatings, team: viewTeam, players: viewPlayers, player: viewPlayer, playoffs: viewPlayoffs,
+    matchup: viewMatchup, games: viewGames, styles: viewStyles, method: viewMethod };
+  const NAV = { team: "ratings", player: "players" };
+  async function route() {
+    hideTip();
+    const h = location.hash.replace(/^#\/?/, "") || "ratings";
+    const [path, query] = h.split("?");
+    const [name, arg, arg2] = path.split("/");
+    const params = new URLSearchParams(query || "");
+    $$("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.route === (NAV[name] || name)));
+    const fn = routes[name] || viewRatings;
+    const sec = { ratings: "Ratings", players: "Players", playoffs: "Playoffs", matchup: "Matchup Lab", games: "Games", styles: "Styles", method: "Method" }[name];
+    document.title = [name === "team" && arg ? decodeURIComponent(arg).replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()) : sec, LG, "hike2vec"].filter(Boolean).join(" · ");
+    app.innerHTML = `<div class="loading">${art("mark")}<span>Loading…</span></div>`;
+    try {
+      await teams();
+      await fn(arg ? decodeURIComponent(arg) : null, params, arg2 ? decodeURIComponent(arg2) : null);
+    } catch (e) {
+      console.error(e);
+      app.innerHTML = `<div class="card">Could not load data (${esc(e.message)}). The daily pipeline may not have run yet.</div>`;
+    }
+    window.scrollTo({ top: 0 });
+  }
+  window.addEventListener("hashchange", route);
+
+  // ================================================================ RATINGS
+  const R = { sort: "rank", dir: 1, view: "core", conf: "", q: "" };
+  const RVIEWS = {
+    core: [["power", "Power", 1, false, "Points better than an average NFL team on a neutral field", true], ["off", "Off", 1, false, "Adjusted points scored per game"],
+      ["def", "Def", 1, true, "Adjusted points allowed per game (lower is better)"], ["epa_o", "EPA/play O", 3, false, "Offensive EPA per play vs average, opponent-adjusted", true],
+      ["epa_d", "EPA/play D", 3, true, "EPA per play allowed vs average, opponent-adjusted (lower is better)", true], ["sos", "SOS", 1, false, "Average Power of opponents faced", true]],
+    offense: [["off", "Pts/g", 1, false, "Adjusted points scored per game"], ["epa_o", "EPA/play", 3, false, "", true], ["pass_o", "Pass EPA", 3, false, "EPA per dropback", true],
+      ["rush_o", "Run EPA", 3, false, "EPA per designed run", true], ["sr_o", "Success", 3, false, "Share of plays with positive EPA vs average", true]],
+    defense: [["def", "Pts/g", 1, true, "Adjusted points allowed per game"], ["epa_d", "EPA/play", 3, true, "", true], ["pass_d", "Pass EPA", 3, true, "EPA per dropback allowed", true],
+      ["rush_d", "Run EPA", 3, true, "EPA per run allowed", true], ["sr_d", "Success", 3, true, "Opponent success rate vs average", true]],
+    outlook: [["proj_w", "Proj. W", 1, false, "Projected regular-season wins"], ["p_playoffs", "Playoffs", "p", false], ["p_div", "Division", "p", false],
+      ["p_bye", "1 seed", "p", false, "Top seed (the only bye)"], ["p_sb", "Super Bowl", "p", false, "Reach the Super Bowl"], ["p_champ", "Win it", "p", false]],
+  };
+  async function viewRatings() {
+    await style();
+    const r = RATINGS;
+    const views = [["core", "Ratings"], ["offense", "Offense"], ["defense", "Defense"], ["outlook", "Outlook"]];
+    if (STYLE) views.push(["identity", "Identity"]);
+    app.innerHTML = `
+      <div class="page-head"><div>
+        <h1>NFL Power Ratings</h1>
+        <p class="sub">${r.season} season · ${esc(r.label)} · updated ${esc(r.updated)}. <b>Power</b> is how many points a team would beat an average ${LG} team by on a neutral field (0 = average), from the game model: a linear model blended with a small neural network, fed opponent-adjusted points and EPA, Elo, a dynamic rating, and the expected starting quarterback.</p>
+      </div>${art("vector")}</div>
+      <div class="controls">
+        <input type="search" id="q" placeholder="Search teams…" value="${esc(R.q)}" style="width:200px" aria-label="Search teams">
+        <select id="conf" aria-label="Conference or division"><option value="">All teams</option>${["AFC", "NFC"].map((c) => `<option ${c === R.conf ? "selected" : ""}>${c}</option>`).join("")}
+          ${[...new Set(r.teams.map((t) => t.div))].sort().map((d) => `<option ${d === R.conf ? "selected" : ""}>${esc(d)}</option>`).join("")}</select>
+        ${seg("view", views, R.view)}
+      </div>
+      <div class="card flush tbl-wrap"><table id="tbl" class="ratings-table"></table></div>
+      <p class="note">Shading runs from red (bottom) through clear (median) to blue (top). ▲▼ = change in Power since the start of the week. QB = expected starter for the next game; the pill shows what he's worth vs the team's recent starters, in points per game. EPA numbers are per play, relative to the league average.</p>`;
+    $("#q").addEventListener("input", (e) => { R.q = e.target.value; drawRatings(); });
+    $("#conf").addEventListener("change", (e) => { R.conf = e.target.value; drawRatings(); });
+    onSeg("view", (v) => { R.view = v; R.sort = "rank"; R.dir = 1; drawRatings(); });
+    drawRatings();
+  }
+  function drawRatings() {
+    const all = RATINGS.teams;
+    const q = R.q.toLowerCase();
+    const rows = all.filter((t) => (!R.conf || t.conf === R.conf || t.div === R.conf) && (!q || (t.name + " " + t.abbr).toLowerCase().includes(q)));
+    const cols = [
+      { k: "rank", label: "#", cls: "rankcol", asc: true, fmt: (t) => `${t.rank}${isNum(t.trend) && Math.abs(t.trend) >= 0.5 ? `<span class="mv ${t.trend > 0 ? "up" : "dn"}" title="Power change this week">${t.trend > 0 ? "▲" : "▼"}${Math.abs(t.trend).toFixed(1)}</span>` : ""}` },
+      { k: "team", label: "Team", cls: "l", asc: true, fmt: (t) => teamLink(t.team, t) },
+      { k: "div", label: "Div", cls: "l hide-sm faint", asc: true },
+      { k: "w", label: "W-L", fmt: (t) => `<span class="faint">${rec(t)}</span>`, val: (t) => t.w - t.l },
+    ];
+    if (R.view === "identity") {
+      const tag = (b, i, c) => { const x = arch(b, i); return x ? `<span class="tag ${c}">${esc(x.name)}</span>` : `<span class="faint">–</span>`; };
+      cols.push({ k: "power", label: "Power", fmt: (t) => `<b>${sgn(t.power)}</b>` },
+        { k: "off_arch", label: "Offense identity", cls: "l", fmt: (t) => tag("offense", t.off_arch, "o"), val: (t) => (arch("offense", t.off_arch) || {}).name },
+        { k: "def_arch", label: "Defense identity", cls: "l", fmt: (t) => tag("defense", t.def_arch, "d"), val: (t) => (arch("defense", t.def_arch) || {}).name });
+    } else {
+      RVIEWS[R.view].forEach(([k, label, d, inv, title, signed]) => {
+        const dist = all.map((t) => t[k]).filter(isNum);
+        cols.push({ k, label, title, asc: inv, fmt: (t) => k === "power" ? `<b>${sgn(t[k])}</b>` : d === "p" ? `<span class="heat" style="${heat(pctRank(dist, t[k]))}">${pct(t[k])}</span>`
+          : `<span class="heat" style="${heat(pctRank(dist, t[k]), inv)}">${signed ? sgn(t[k], d) : fmt(t[k], d)}</span>` });
+      });
+      if (R.view === "core") cols.push({ k: "qb", label: "QB", cls: "l hide-sm", asc: true, fmt: qbChip });
+    }
+    sortTable($("#tbl"), rows, cols, R, drawRatings);
+  }
+
+  // ================================================================ TEAM
+  function lineChart(el, pts, color, label) {
+    if (pts.length < 2) { el.innerHTML = `<p class="faint small">Not enough games yet.</p>`; return; }
+    const W = 560, H = 210, P = { l: 34, r: 14, t: 14, b: 24 };
+    const ys = pts.map((p) => p.y);
+    let lo = Math.min(...ys, 0), hi = Math.max(...ys, 0);
+    const pad = Math.max(1.5, (hi - lo) * 0.15); lo -= pad; hi += pad;
+    const x = (i) => P.l + (i / (pts.length - 1)) * (W - P.l - P.r);
+    const y = (v) => P.t + (1 - (v - lo) / (hi - lo)) * (H - P.t - P.b);
+    const path = pts.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p.y).toFixed(1)}`).join("");
+    let grid = "";
+    for (let i = 0; i <= 4; i++) {
+      const v = lo + ((hi - lo) * i) / 4;
+      grid += `<line class="grid-line" x1="${P.l}" x2="${W - P.r}" y1="${y(v)}" y2="${y(v)}"/><text x="${P.l - 6}" y="${y(v) + 3}" text-anchor="end">${v.toFixed(0)}</text>`;
+    }
+    grid += `<line class="grid-line" x1="${P.l}" x2="${W - P.r}" y1="${y(0)}" y2="${y(0)}" style="stroke:var(--text-3);stroke-dasharray:3 3"/>`;
+    const labels = [0, Math.floor(pts.length / 2), pts.length - 1].map((i) => `<text x="${x(i)}" y="${H - 6}" text-anchor="middle">${esc(pts[i].x)}</text>`).join("");
+    const last = pts[pts.length - 1];
+    el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(label)}">
+      ${grid}<path d="${path}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+      <line class="hover-line" id="hl" x1="0" x2="0" y1="${P.t}" y2="${H - P.b}" style="display:none"/>
+      <circle id="hd" r="4" fill="${color}" stroke="var(--surface)" stroke-width="2" style="display:none"/>
+      <circle cx="${x(pts.length - 1)}" cy="${y(last.y)}" r="4" fill="${color}" stroke="var(--surface)" stroke-width="2"/>${labels}
+      <text x="${x(pts.length - 1) - 8}" y="${y(last.y) - 9}" text-anchor="end" style="fill:var(--text);font-weight:600">${sgn(last.y)}</text>
+      <rect x="${P.l}" y="0" width="${W - P.l - P.r}" height="${H}" fill="transparent" id="hz"/></svg>`;
+    const svg = $("svg", el), hz = $("#hz", el), hl = $("#hl", el), hd = $("#hd", el);
+    hz.addEventListener("mousemove", (e) => {
+      const b = svg.getBoundingClientRect();
+      const fx = ((e.clientX - b.left) / b.width) * W;
+      const i = Math.max(0, Math.min(pts.length - 1, Math.round(((fx - P.l) / (W - P.l - P.r)) * (pts.length - 1))));
+      hl.setAttribute("x1", x(i)); hl.setAttribute("x2", x(i)); hl.style.display = "";
+      hd.setAttribute("cx", x(i)); hd.setAttribute("cy", y(pts[i].y)); hd.style.display = "";
+      showTip(`<b>${esc(pts[i].x)}</b><br>${esc(label)}: ${sgn(pts[i].y)}`, e);
+    });
+    hz.addEventListener("mouseleave", () => { hl.style.display = hd.style.display = "none"; hideTip(); });
+  }
+  function slider(name, score, lo, hi, p) {
+    const pos = Phi(score) * 100;
+    return `<div class="slider"><div class="lab"><b>${esc(name)}</b><span class="pct num">${ord(p * 100)} pct</span></div>
+      <div class="track"><span class="mid"></span><span class="pt" style="left:${pos.toFixed(1)}%"></span></div>
+      <div class="poles"><span>${esc(lo)}</span><span>${esc(hi)}</span></div></div>`;
+  }
+  function idCards(ident, season) {
+    if (!STYLE || !ident) return "";
+    const all = STYLE.seasons[season] || [];
+    const card = (blk, lab, key, ai, c) => {
+      const a = arch(blk, ai), N = STYLE.names[blk];
+      const sl = N.dims.map((d, k) => {
+        const vals = all.map((x) => x[key][k]);
+        return slider(d.name, ident[key][k], d.lo, d.hi, pctRank(vals, ident[key][k]) ?? 0.5);
+      }).join("");
+      return `<div class="card"><div class="id-card" style="--c:${c};margin-bottom:14px"><div class="kind">${lab} identity</div><div class="arch">${esc(a.name)}</div><p class="desc">${esc(a.desc)}</p></div>
+        <div class="sliders">${sl}</div></div>`;
+    };
+    return `<div class="section grid g2">${card("offense", "Offense", "off", ident.oa, "var(--hot)")}${card("defense", "Defense", "def", ident.da, "var(--accent)")}</div>`;
+  }
+  const gameLine = (g, me) => {
+    const home = g.home === me, opp = home ? g.away : g.home;
+    const where = g.neutral ? "N" : home ? "vs" : "@";
+    const p = home ? g.p_home : 1 - g.p_home, m = home ? g.margin : -g.margin;
+    let res = `<span class="muted">${pct(p)}</span>`;
+    if (isNum(g.home_pts)) {
+      const a = home ? g.home_pts : g.away_pts, b = home ? g.away_pts : g.home_pts;
+      res = `<span class="${a > b ? "pos" : a < b ? "neg" : ""}"><b>${a > b ? "W" : a < b ? "L" : "T"}</b> ${a}-${b}${g.ot ? " OT" : ""}</span>`;
+    }
+    return `<tr><td class="l faint">${esc(g.label.replace("Week ", "Wk "))}</td><td class="l faint">${where}</td><td class="l">${TEAMS[opp] ? teamLink(opp) : esc(opp)}</td>
+      <td>${res}</td><td class="hide-sm faint small">${isNum(g.home_pts) ? `pre-game ${pct(p)}` : sgn(m)}</td></tr>`;
+  };
+  async function viewTeam(slug) {
+    await style();
+    const name = Object.keys(TEAMS).find((n) => slugify(n) === slug);
+    if (!name) { app.innerHTML = `<div class="card">Team not found. <a href="#/ratings">All teams</a></div>`; return; }
+    const t = TEAMS[name];
+    const d = await get(`teams/${slug}.json`);
+    const all = RATINGS.teams;
+    const rk = (k, inv = false) => { const v = all.map((x) => x[k]).filter(isNum).sort((a, b) => (inv ? a - b : b - a)); return v.indexOf(t[k]) + 1; };
+    const color = t.color && /^[0-9a-f]{6}$/i.test(t.color) && t.color.toLowerCase() !== "ffffff" ? `#${t.color}` : "var(--accent)";
+    const stat = (k, v, r) => `<div class="tile"><span class="k">${k}</span><span class="v num">${v}</span><span class="r">${r}</span></div>`;
+    const tiles = [
+      stat("Power", sgn(t.power), `#${t.rank} · pts vs avg team`), stat("Adj. offense", fmt(t.off), `#${rk("off")} · pts/game`),
+      stat("Adj. defense", fmt(t.def), `#${rk("def", true)} · pts/game allowed`), stat("EPA/play, offense", sgn(t.epa_o, 3), `#${rk("epa_o")}`),
+      stat("EPA/play, defense", sgn(t.epa_d, 3), `#${rk("epa_d", true)} · lower is better`), stat("Schedule", sgn(t.sos), `#${rk("sos")} hardest`),
+      stat("Projected wins", fmt(t.proj_w), `${rec(t)} now`), stat("Playoffs", pct(t.p_playoffs), `Super Bowl ${pct(t.p_sb)} · win ${pct(t.p_champ, 1)}`),
+    ].join("");
+    const qbNote = t.qb ? `<div class="notice"><b>Quarterback:</b> ${esc(t.qb)} is the expected starter${t.qb_changed && t.qb_usual ? ` (${esc(t.qb_usual)} is listed ${esc(t.qb_usual_status || "out")})` : ""}. His value is ${sgn(t.qb_val, 3)} EPA per dropback vs an average starter${Math.abs(t.qb_pts || 0) >= 0.3 ? `, ${sgn(t.qb_pts)} points per game vs the team's recent starters` : ""}.</div>` : "";
+    const sched = d.schedule.map((g) => gameLine(g, name)).join("");
+    const pl = d.players.filter((p) => (p.db_n || 0) + (p.rush_n || 0) + (p.tgt_n || 0) >= 10).slice(0, 14).map((p) => {
+      const best = ["db", "rush", "tgt"].filter((k) => p[k + "_n"]).sort((a, b) => (p[b + "_imp"] ?? -9) - (p[a + "_imp"] ?? -9))[0];
+      const role = { db: "dropbacks", rush: "runs", tgt: "targets" }[best];
+      return `<tr><td class="l">${playerLink(p, slug)}</td><td class="faint">${esc(p.pos || "")}</td><td class="num">${p[best + "_n"]} ${role}</td>
+        <td class="num">${sgn(p[best + "_val"], 3)}</td><td class="num"><b>${sgn(p[best + "_imp"], 2)}</b></td></tr>`;
+    }).join("");
+    const hist = d.history.slice().reverse().map((h) => `<tr><td class="l">${h.season}</td><td>${rec(h)}</td><td class="num">${sgn(h.net)}</td><td class="num hide-sm">${sgn(h.epa_net, 3)}</td><td class="l faint">${esc(h.post || "")}</td></tr>`).join("");
+    const inj = d.injuries.filter((i) => i.status && i.status !== "Active").map((i) => `<li><b>${esc(i.player)}</b> <span class="faint">${esc(i.pos || "")}</span> <span class="pill bad">${esc(i.status)}</span>${i.detail ? ` <span class="small muted">${esc(i.detail)}</span>` : ""}</li>`).join("");
+    app.innerHTML = `
+      <div class="card" style="background:linear-gradient(120deg, color-mix(in srgb, ${color} 22%, var(--surface)), var(--surface) 55%)">
+        <div class="team-hero">${logo(t, "lg")}<div class="meta"><h1>${esc(t.name)}</h1>
+          <div class="badges"><span class="pill acc">#${t.rank} Power</span><span class="pill">${esc(t.div)}</span><span class="pill">${rec(t)}</span>
+          ${isNum(t.off_arch) && STYLE ? `<span class="tag o">${esc(arch("offense", t.off_arch).name)}</span><span class="tag d">${esc(arch("defense", t.def_arch).name)}</span>` : ""}</div></div>
+          <a href="#/matchup?a=${encodeURIComponent(name)}">Open in Matchup Lab →</a></div>
+      </div>
+      <div class="section">${qbNote}<div class="tiles">${tiles}</div></div>
+      <div class="section grid g2">
+        <div class="card"><h2>Power through the season</h2><p class="note" style="margin-top:-4px">Power before each week's games, from what was known then.</p><div class="chart" id="hist"></div></div>
+        <div class="card flush"><div style="padding:16px 20px 6px"><h2>Schedule</h2><p class="note" style="margin-top:-4px">Win probability for games to come; the forecast made before kickoff for games played.</p></div>
+          <div class="tbl-wrap"><table><tbody>${sched}</tbody></table></div></div>
+      </div>
+      ${idCards(d.identity, RATINGS.season)}
+      <div class="section grid g2 top">
+        <div class="card flush"><div style="padding:16px 20px 6px"><h2>Skill players <a class="small" style="font-weight:500" href="#/players?team=${encodeURIComponent(name)}">all players →</a></h2>
+          <p class="note" style="margin-top:-4px">Value = EPA per play above the league average in his main role, shrunk toward a typical backup. Impact = points per game above that backup.</p></div>
+          <div class="tbl-wrap"><table><thead><tr><th class="l nosort">Player</th><th class="nosort">Pos</th><th class="nosort">Plays</th><th class="nosort">Value</th><th class="nosort">Impact</th></tr></thead><tbody>${pl}</tbody></table></div></div>
+        <div class="card flush"><div style="padding:16px 20px 6px"><h2>Seasons</h2><p class="note" style="margin-top:-4px">Net = adjusted points per game (offense minus defense) at the end of each season.</p></div>
+          <div class="tbl-wrap"><table><thead><tr><th class="l nosort">Season</th><th class="nosort">W-L</th><th class="nosort">Net</th><th class="nosort hide-sm">EPA net</th><th class="l nosort">Postseason</th></tr></thead><tbody>${hist}</tbody></table></div></div>
+      </div>
+      ${inj ? `<div class="section card"><h2>Injury report</h2><ul class="clean arrow">${inj}</ul><p class="note">From ESPN. Only the quarterback's status changes the forecast.</p></div>` : ""}`;
+    lineChart($("#hist"), d.power.map(([w, p]) => ({ x: w <= 18 ? `Wk ${w}` : "Now", y: p })), color, "Power");
+  }
+
+  // ================================================================ PLAYERS
+  const playerLink = (p, teamSlug) => `<a class="plink" href="#/player/${teamSlug || slugify(p.team)}/${p.id}"><b>${esc(p.name)}</b></a>`;
+  const PV = {
+    qb: { label: "Quarterbacks", min: (p) => (p.db_n || 0) >= 40, sort: "db_imp", cols: [
+      ["db_n", "Dropbacks", 0], ["db_val", "Value", 3, true, "EPA per dropback above average, shrunk toward a backup"], ["db_imp", "Impact", 2, true, "Points per game above a typical backup"],
+      ["db_epa", "EPA", 1, true, "Total EPA on dropbacks"], ["pass_cmp", "Cmp", 0], ["pass_att", "Att", 0], ["pass_yds", "Yds", 0], ["pass_td", "TD", 0], ["pass_int", "Int", 0], ["sacked", "Sk", 0], ["rush_yds", "Rush yds", 0]] },
+    rb: { label: "Running backs", min: (p) => (p.rush_n || 0) >= 25, sort: "rush_imp", pos: ["RB", "FB"], cols: [
+      ["rush_n", "Runs", 0], ["rush_val", "Value", 3, true, "EPA per run above average, shrunk"], ["rush_imp", "Impact", 2, true, "Points per game above a typical backup"],
+      ["rush_yds", "Yds", 0], ["rush_td", "TD", 0], ["tgt_n", "Targets", 0], ["tgt_val", "Rec value", 3, true], ["rec_yds", "Rec yds", 0], ["fum_lost", "Fum", 0]] },
+    rec: { label: "Receivers", min: (p) => (p.tgt_n || 0) >= 15, sort: "tgt_imp", pos: ["WR", "TE"], cols: [
+      ["tgt_n", "Targets", 0], ["tgt_val", "Value", 3, true, "EPA per target above average, shrunk"], ["tgt_imp", "Impact", 2, true, "Points per game above a typical backup"],
+      ["rec", "Rec", 0], ["rec_yds", "Yds", 0], ["rec_td", "TD", 0], ["tgt_epa", "EPA", 1, true]] },
+    def: { label: "Defense", min: (p) => (p.tackles || 0) >= 10 || (p.sacks || 0) >= 1 || (p.ints || 0) >= 1, sort: "sacks", def: true, cols: [
+      ["tackles", "Tkl", 0], ["sacks", "Sacks", 1], ["tfl", "TFL", 0], ["qb_hits", "QB hits", 0], ["ints", "Int", 0], ["pd", "PD", 0], ["def_td", "TD", 0]] },
+    k: { label: "Kickers", min: (p) => (p.fga || 0) + (p.xpa || 0) > 0, sort: "fgm", cols: [["fgm", "FGM", 0], ["fga", "FGA", 0], ["xpm", "XPM", 0], ["xpa", "XPA", 0]] },
+  };
+  const PF = { view: "qb", sort: "db_imp", dir: -1, team: "", q: "", everyone: false };
+  async function viewPlayers(_, params) {
+    const d = await get("players.json");
+    if (params.get("team")) PF.team = params.get("team");
+    app.innerHTML = `
+      <div class="page-head"><div><h1>Players</h1>
+        <p class="sub">${d.season} season. EPA is credited the usual public way: dropbacks (passes, sacks, scrambles) to the passer, designed runs to the ball carrier, targets to the receiver. <b>Value</b> is EPA per play above the league average, shrunk toward a typical backup until there's enough sample. <b>Impact</b> turns it into points per game above that backup. Linemen and defenders have no play-by-play credit in public data, so they get box-score lines.</p></div>${art("neural")}</div>
+      <div class="controls">${seg("pview", Object.entries(PV).map(([k, v]) => [k, v.label]), PF.view)}
+        <select id="pteam" aria-label="Team"><option value="">All teams</option>${Object.keys(TEAMS).sort().map((t) => `<option ${t === PF.team ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>
+        <input type="search" id="pq" placeholder="Search players…" value="${esc(PF.q)}" style="width:200px" aria-label="Search players">
+        <label class="small muted"><input type="checkbox" id="pall" ${PF.everyone ? "checked" : ""}> everyone</label></div>
+      <div class="card flush tbl-wrap"><table id="ptbl"></table></div>
+      <p class="note" id="pnote"></p>`;
+    onSeg("pview", (v) => { PF.view = v; PF.sort = PV[v].sort; PF.dir = -1; drawPlayers(d); });
+    $("#pteam").addEventListener("change", (e) => { PF.team = e.target.value; drawPlayers(d); });
+    $("#pq").addEventListener("input", (e) => { PF.q = e.target.value; drawPlayers(d); });
+    $("#pall").addEventListener("change", (e) => { PF.everyone = e.target.checked; drawPlayers(d); });
+    drawPlayers(d);
+  }
+  function drawPlayers(d) {
+    const V = PV[PF.view], q = PF.q.toLowerCase();
+    const isDef = (p) => !["QB", "RB", "FB", "WR", "TE", "K", "PK", "P", "OT", "G", "C", "OL", "T"].includes(p.pos);
+    let rows = d.players.filter((p) => (!PF.team || p.team === PF.team) && (!q || p.name.toLowerCase().includes(q)) && (PF.everyone || V.min(p))
+      && (!V.pos || V.pos.includes(p.pos)) && (!V.def || isDef(p)) && (PF.view !== "k" || ["K", "PK"].includes(p.pos)));
+    const cols = [{ k: "name", label: "Player", cls: "l", asc: true, fmt: (p) => playerLink(p) },
+      { k: "team", label: "Team", cls: "l", asc: true, fmt: (p) => teamLink(p.team) }, { k: "pos", label: "Pos", cls: "faint", asc: true }, { k: "g", label: "G" }];
+    V.cols.forEach(([k, label, dg, signed, title]) => {
+      const dist = rows.map((r) => r[k]).filter(isNum);
+      cols.push({ k, label, title, fmt: (p) => !isNum(p[k]) ? `<span class="faint">–</span>` : signed ? `<span class="heat" style="${heat(pctRank(dist, p[k]))}">${sgn(p[k], dg)}</span>` : fmt(p[k], dg) });
+    });
+    sortTable($("#ptbl"), rows, cols, { ...PF, limit: 200, set sort(v) { PF.sort = v; }, get sort() { return PF.sort; }, set dir(v) { PF.dir = v; }, get dir() { return PF.dir; } }, () => drawPlayers(d));
+    $("#pnote").textContent = `${rows.length} players${rows.length > 200 ? " (top 200 shown)" : ""}.`;
+  }
+  async function viewPlayer(teamSlug, _, pid) {
+    const d = await get(`players/${teamSlug}.json`);
+    const p = d.players[pid];
+    if (!p) { app.innerHTML = `<div class="card">Player not found on this roster. <a href="#/players">All players</a></div>`; return; }
+    const cur = (await get("players.json")).players.find((x) => x.id === pid);
+    const team = TEAMS[d.team];
+    const bio = [p.pos, p.jersey ? `#${p.jersey}` : null, p.height, p.weight, isNum(p.age) ? `age ${p.age}` : null, isNum(p.exp) ? `${p.exp ? p.exp + " yrs" : "rookie"}` : null, p.college].filter(Boolean).map(esc).join(" · ");
+    const C = p.career;
+    const has = (k) => C.some((r) => isNum(r[k]));
+    const block = (title, keys) => {
+      const ks = keys.filter(([k]) => has(k));
+      if (!ks.length) return "";
+      const rows = C.filter((r) => ks.some(([k]) => isNum(r[k])));
+      return `<div class="section card flush"><div style="padding:16px 20px 6px"><h2>${title}</h2></div><div class="tbl-wrap"><table class="career"><thead><tr><th class="l nosort">Season</th><th class="l nosort">Team</th><th class="nosort">G</th>${ks.map(([, l, , t]) => `<th class="nosort" title="${esc(t || "")}">${l}</th>`).join("")}</tr></thead>
+        <tbody>${rows.map((r) => `<tr><td class="l">${r.season}</td><td class="l">${TEAMS[r.team] ? teamLink(r.team) : esc(r.team || "")}</td><td>${r.g}</td>${ks.map(([k, , dg]) => `<td class="num">${dg === "s" ? sgn(r[k], 3) : fmt(r[k], dg)}</td>`).join("")}</tr>`).join("")}</tbody></table></div></div>`;
+    };
+    const tiles = cur ? ["db", "rush", "tgt"].filter((k) => cur[k + "_n"]).map((k) => `<div class="tile"><span class="k">${{ db: "Per dropback", rush: "Per run", tgt: "Per target" }[k]}</span><span class="v num">${sgn(cur[k + "_val"], 3)}</span><span class="r">${cur[k + "_n"]} plays · ${sgn(cur[k + "_imp"], 2)} pts/g</span></div>`).join("") : "";
+    app.innerHTML = `
+      <div class="card"><div class="team-hero">${p.headshot ? `<img class="logo lg" style="border-radius:50%;object-fit:cover;background:var(--surface-2)" src="${esc(p.headshot)}" alt="" onerror="this.style.visibility='hidden'">` : logo(team, "lg")}
+        <div class="meta"><h1>${esc(p.name)}</h1><div class="badges">${teamLink(d.team, team)}<span class="muted small">${bio}</span>${p.status && p.status !== "Active" ? `<span class="pill bad">${esc(p.status)}</span>` : ""}</div></div></div></div>
+      ${tiles ? `<div class="section tiles">${tiles}</div><p class="note">${RATINGS.season} value: EPA per play above the league average, shrunk toward a typical backup.</p>` : ""}
+      ${block("Passing", [["pass_cmp", "Cmp", 0], ["pass_att", "Att", 0], ["pass_yds", "Yds", 0], ["pass_td", "TD", 0], ["pass_int", "Int", 0], ["sacked", "Sk", 0], ["db_n", "Dropbacks", 0], ["db_rel", "EPA/db vs avg", "s", "EPA per dropback vs that season's league average (raw, not shrunk)"]])}
+      ${block("Rushing", [["rush_att", "Att", 0], ["rush_yds", "Yds", 0], ["rush_td", "TD", 0], ["rush_rel", "EPA/run vs avg", "s"]])}
+      ${block("Receiving", [["targets", "Tgt", 0], ["rec", "Rec", 0], ["rec_yds", "Yds", 0], ["rec_td", "TD", 0], ["tgt_rel", "EPA/tgt vs avg", "s"]])}
+      ${block("Defense", [["tackles", "Tkl", 0], ["sacks", "Sacks", 1], ["tfl", "TFL", 0], ["ints", "Int", 0], ["pd", "PD", 0]])}
+      ${block("Kicking", [["fgm", "FGM", 0], ["fga", "FGA", 0]])}
+      <p class="note">Box scores from ESPN since 2008; EPA from ESPN play-by-play (player names in play text from 2009).</p>`;
+  }
+
+  // ================================================================ PLAYOFFS
+  const SEEDC = ["#1c5cab", "#2a78d6", "#5598e6", "#86b6ef", "#e79a70", "#eb6834", "#c4521f"];
+  async function viewPlayoffs(_, params) {
+    const d = await get("playoffs.json");
+    const by = params.get("by") || "conf";
+    const T = Object.fromEntries(d.teams.map((t) => [t.team, t]));
+    const header = `<tr><th class="l nosort">Team</th><th class="nosort">W-L</th><th class="nosort" title="Projected regular-season wins (10th to 90th percentile)">Proj. W</th><th class="nosort l hide-sm">Seed odds</th>
+      <th class="nosort">Playoffs</th><th class="nosort">Division</th><th class="nosort hide-sm">1 seed</th><th class="nosort hide-sm">Div. round</th><th class="nosort hide-sm">Conf. game</th><th class="nosort">Super Bowl</th><th class="nosort">Win</th></tr>`;
+    const row = (t) => `<tr><td class="l">${teamLink(t.team)}</td><td class="faint">${rec(t)}</td><td class="num">${fmt(t.proj_w)} <span class="faint small">${t.w_lo}–${t.w_hi}</span></td>
+      <td class="l hide-sm"><div class="seedbar" title="${t.seeds.map((p, i) => `${i + 1}: ${pct(p)}`).join(" · ")}">${t.seeds.map((p, i) => `<i style="width:${p * 100}%;background:${SEEDC[i]}"></i>`).join("")}</div></td>
+      ${["p_playoffs", "p_div", "p_bye", "p_r_div", "p_r_conf", "p_r_sb", "p_champ"].map((k, i) => `<td class="num ${[2, 3, 4].includes(i) ? "hide-sm" : ""}"><span class="heat" style="${heat(t[k] > 0 ? 0.5 + t[k] / 2 : null)}">${pct(t[k], k === "p_champ" ? 1 : 0)}</span></td>`).join("")}</tr>`;
+    const groups = by === "div" ? Object.entries(d.divisions) : [["AFC", d.teams.filter((t) => t.conf === "AFC").map((t) => t.team)], ["NFC", d.teams.filter((t) => t.conf === "NFC").map((t) => t.team)]];
+    const tables = groups.map(([g, names]) => {
+      const rows = names.map((n) => T[n]).sort((a, b) => b.p_playoffs - a.p_playoffs || b.proj_w - a.proj_w);
+      return `<div class="section card flush"><div style="padding:14px 20px 4px"><h2>${esc(g)}</h2></div><div class="tbl-wrap"><table>${header}<tbody>${rows.map(row).join("")}</tbody></table></div></div>`;
+    }).join("");
+    const today = Object.entries(d.today).map(([c, lst]) => `<div class="card"><h2>${c}</h2><div class="seedlist">${lst.map((n, i) => `<div class="seedrow"><span class="seed">${i + 1}</span><span>${teamLink(n)}</span><span class="faint small">${rec(T[n])}${i === 0 ? " · bye" : ""}</span></div>`).join("")}</div></div>`).join("");
+    const post = d.post.length ? `<div class="section card"><h2>Postseason</h2><div class="tbl-wrap"><table><tbody>${d.post.map((g) => `<tr><td class="l faint">${esc(g.round)}</td><td class="l">${teamLink(g.away)}</td><td>${isNum(g.away_pts) ? `${g.away_pts}-${g.home_pts}` : "@"}</td><td class="l">${teamLink(g.home)}</td><td class="faint">${dateFmt(g.date)}</td></tr>`).join("")}</tbody></table></div></div>` : "";
+    app.innerHTML = `
+      <div class="page-head"><div><h1>Playoff odds</h1>
+        <p class="sub">${d.season} season, ${d.n_sims.toLocaleString()} simulations. The rest of the regular season is played out game by game with the game model, and each simulated season also shifts every team's strength by a random amount sized by how sure the ratings are. Then come seeding (division winners first, ${d.n_seeds - 4} wild cards per conference) and the single-elimination bracket, where the higher seed hosts until the neutral-site Super Bowl. ${d.official ? "Seeds are the official ones." : "Ties are broken by head-to-head, then division or conference record, then a coin flip."}</p></div>${art("arc")}</div>
+      <div class="controls">${seg("by", [["conf", "By conference"], ["div", "By division"]], by)}</div>
+      ${post}
+      <div class="section"><h3>If the season ended today</h3><div class="grid g2">${today}</div></div>
+      ${tables}
+      <p class="note">Seed odds: darker blue = higher division-winner seeds (1–4), orange = wild cards (5–${d.n_seeds}). Div. round = reached the divisional round (the 1 seed gets there by its bye).</p>`;
+    onSeg("by", (v) => { location.hash = `#/playoffs?by=${v}`; });
+  }
+
+  // ================================================================ MATCHUP LAB (the game model in the browser)
+  let MODEL = null, VEC = null;
+  const relu = (v) => v.map((x) => (x > 0 ? x : 0));
+  function mlp(net, x) {
+    let h = x;
+    for (let l = 0; l < net.W.length; l++) {
+      const W = net.W[l], b = net.b[l], out = new Array(b.length);
+      for (let j = 0; j < b.length; j++) { let s = b[j]; for (let i = 0; i < h.length; i++) s += h[i] * W[i][j]; out[j] = s; }
+      h = l < net.W.length - 1 ? relu(out) : out;
+    }
+    return h[0];
+  }
+  const miles = (a, b) => {
+    if (!a || !b) return 0;
+    const r = Math.PI / 180, la1 = a[0] * r, la2 = b[0] * r, dl = (b[1] - a[1]) * r, dp = la2 - la1;
+    const h = Math.sin(dp / 2) ** 2 + Math.cos(la1) * Math.cos(la2) * Math.sin(dl / 2) ** 2;
+    return 3958.8 * 2 * Math.asin(Math.sqrt(h));
+  };
+  function linX(A, B, home, playoff) {
+    const g = Math.min(Math.max((A.gp + B.gp) / 2 / MODEL.g_div, 0), 1), d = (k) => A[k] - B[k], x = [];
+    for (const p of ["", "p_"]) for (const s of ["pts", "epa"]) { const v = d(p + s + "_o") - d(p + s + "_d"); x.push(v, g * v); }
+    x.push(d("elo") / 25, d("kal"), d("qb_val"), d("qb_delta"), d("rest"), d("travel"), home, home * playoff);
+    return x;
+  }
+  function predict(a, b, site, playoff) {
+    const A = { ...VEC.teams[a] }, B = { ...VEC.teams[b] };
+    const home = site === "a" ? 1 : site === "b" ? -1 : 0;
+    const dist = miles(VEC.loc[a], VEC.loc[b]) / 1000;
+    A.travel = site === "b" ? dist : 0; B.travel = site === "a" ? dist : 0;
+    const wk = playoff ? (site === "n" ? MODEL.sb_wk : MODEL.post_wk) : MODEL.wk_now;
+    const lx = linX(A, B, home, playoff);
+    const lin = lx.reduce((s, v, i) => s + v * MODEL.lin.coef[i], 0);
+    const nx = (P, Q, h) => [...MODEL.net_feats.map((k) => P[k]), ...MODEL.net_feats.map((k) => Q[k]), h, playoff, wk / 22];
+    const f = (x) => { const z = x.map((v, i) => (v - MODEL.net.mu[i]) / MODEL.net.sd[i]); return MODEL.net.nets.reduce((s, n) => s + mlp(n, z), 0) / MODEL.net.nets.length; };
+    const net = (f(nx(A, B, home)) - f(nx(B, A, -home))) / 2;
+    const margin = MODEL.w_net * net + (1 - MODEL.w_net) * lin;
+    const g = Math.min(Math.max((A.gp + B.gp) / 2 / MODEL.g_div, 0), 1);
+    const cur = A.pts_o + B.pts_d + B.pts_o + A.pts_d, pri = A.p_pts_o + B.p_pts_d + B.p_pts_o + A.p_pts_d, ep = A.epa_o + B.epa_d + B.epa_o + A.epa_d;
+    const tx = [cur, pri, g * cur, g * pri, ep, MODEL.lg_total];
+    const total = tx.reduce((s, v, i) => s + v * MODEL.total.coef[i], MODEL.total.b);
+    const contrib = lx.map((v, i) => v * MODEL.lin.coef[i]);
+    const grp = [["This season's ratings", [0, 1, 2, 3]], ["Last season's ratings", [4, 5, 6, 7]], ["Elo", [8]], ["Dynamic rating", [9]], ["Quarterbacks", [10, 11]], ["Rest and travel", [12, 13]], ["Home field", [14, 15]]]
+      .map(([l, ix]) => [l, (1 - MODEL.w_net) * ix.reduce((s, i) => s + contrib[i], 0)]);
+    grp.push(["Matchup network", MODEL.w_net * net]);
+    return { margin, p: Phi(margin / MODEL.sigma), total, grp, A, B };
+  }
+  function combo(el, names, value, onPick) {
+    el.innerHTML = `<input type="text" value="${esc(value)}" aria-label="Team" autocomplete="off"><div class="list"></div>`;
+    const inp = $("input", el), list = $(".list", el);
+    const draw = () => {
+      const q = inp.value.toLowerCase();
+      list.innerHTML = names.filter((n) => !q || n.toLowerCase().includes(q) || (TEAMS[n].name || "").toLowerCase().includes(q)).map((n) => `<div class="opt" data-n="${esc(n)}">${logo(TEAMS[n])}${esc(TEAMS[n].name)}</div>`).join("");
+      list.classList.add("open");
+    };
+    inp.addEventListener("focus", () => { inp.select(); draw(); });
+    inp.addEventListener("input", draw);
+    inp.addEventListener("blur", () => setTimeout(() => { list.classList.remove("open"); if (!TEAMS[inp.value]) inp.value = value; }, 150));
+    list.addEventListener("mousedown", (e) => { const o = e.target.closest(".opt"); if (o) { value = o.dataset.n; inp.value = value; list.classList.remove("open"); onPick(value); } });
+  }
+  async function viewMatchup(_, params) {
+    [MODEL, VEC] = await Promise.all([get("model.json"), get("vectors.json")]);
+    const names = Object.keys(TEAMS).sort();
+    const top = RATINGS.teams;
+    const st = { a: TEAMS[params.get("a")] ? params.get("a") : top[0].team, b: TEAMS[params.get("b")] ? params.get("b") : top[1].team, site: params.get("site") || "a", po: params.get("po") === "1" ? 1 : 0 };
+    if (st.a === st.b) st.b = top.find((t) => t.team !== st.a).team;
+    app.innerHTML = `
+      <div class="page-head"><div><h1>Matchup Lab</h1><p class="sub">Any two teams, at either stadium or a neutral site, with the live game model running in your browser: each team's current ratings, its expected starting quarterback, rest, and travel.</p></div>${art("neural")}</div>
+      <div class="card"><div class="lab-pick"><div><label>Team A</label><div class="combo" id="ca"></div></div><div class="vs-mid">vs</div><div><label>Team B</label><div class="combo" id="cb"></div></div></div>
+        <div class="controls" style="margin:14px 0 0">${seg("site", [["a", "A at home"], ["n", "Neutral"], ["b", "B at home"]], st.site)}${seg("po", [["0", "Regular season"], ["1", "Playoffs"]], String(st.po))}</div></div>
+      <div id="mres"></div>`;
+    const go = () => { history.replaceState(null, "", `#/matchup?a=${encodeURIComponent(st.a)}&b=${encodeURIComponent(st.b)}&site=${st.site}&po=${st.po}`); renderMatchup(st); };
+    combo($("#ca"), names, st.a, (v) => { st.a = v; go(); });
+    combo($("#cb"), names, st.b, (v) => { st.b = v; go(); });
+    onSeg("site", (v) => { st.site = v; go(); });
+    onSeg("po", (v) => { st.po = Number(v); go(); });
+    renderMatchup(st);
+  }
+  function renderMatchup(st) {
+    const r = predict(st.a, st.b, st.site, st.po);
+    const A = TEAMS[st.a], B = TEAMS[st.b];
+    const sa = (r.total + r.margin) / 2, sb = (r.total - r.margin) / 2;
+    const maxAbs = Math.max(3, ...r.grp.map(([, v]) => Math.abs(v)));
+    const bd = r.grp.map(([l, v]) => `<div class="bd-row"><span>${esc(l)}</span><div class="bd-bar"><span class="zero"></span><i style="${v >= 0 ? `left:50%;width:${(v / maxAbs) * 50}%;background:var(--accent)` : `right:50%;width:${(-v / maxAbs) * 50}%;background:var(--hot)`}"></i></div><span class="num">${sgn(v)}</span></div>`).join("");
+    const duel = [["Power", "power", 1, false], ["Adj. points scored", "off", 1, false], ["Adj. points allowed", "def", 1, true], ["EPA/play, offense", "epa_o", 3, false], ["EPA/play, defense", "epa_d", 3, true],
+      ["Pass EPA, offense", "pass_o", 3, false], ["Run EPA, offense", "rush_o", 3, false], ["QB value (EPA/db)", "qb_val", 3, false], ["Elo", "elo", 0, false]].map(([l, k, d, inv]) => {
+      const a = A[k], b = B[k], better = inv ? a < b : a > b;
+      return `<div class="duel"><span class="${better ? "best" : ""}">${fmt(a, d)}</span><span class="small muted" style="text-align:center">${l}</span><span class="r ${!better && a !== b ? "best" : ""}">${fmt(b, d)}</span></div>`;
+    }).join("");
+    $("#mres").innerHTML = `
+      <div class="section card"><div class="versus"><div class="side">${logo(A, "md")}<div><h2>${esc(A.name)}</h2><div class="small muted">${rec(A)} · QB ${esc(A.qb || "?")}</div></div></div>
+        <div class="score"><b>${Math.round(sa)}</b><span class="faint">–</span><b>${Math.round(sb)}</b></div>
+        <div class="side right"><div><h2>${esc(B.name)}</h2><div class="small muted">${rec(B)} · QB ${esc(B.qb || "?")}</div></div>${logo(B, "md")}</div></div>
+        <div class="split" style="margin-top:16px"><div style="width:${Math.max(r.p * 100, 8)}%">${pct(r.p)}</div><div style="width:${Math.max((1 - r.p) * 100, 8)}%">${pct(1 - r.p)}</div></div>
+        <p class="note" style="text-align:center">Predicted margin ${esc(A.team)} ${sgn(r.margin)} · total ${fmt(r.total)} · P(win) = Φ(margin / ${fmt(MODEL.sigma)})</p></div>
+      <div class="section grid g2 top">
+        <div class="card"><h2>Where the margin comes from</h2><p class="note" style="margin-top:-4px">The linear model's terms (scaled by its share of the blend) plus the network's share. Blue favors ${esc(A.team)}, orange ${esc(B.team)}.</p><div class="breakdown">${bd}</div></div>
+        <div class="card"><h2>Side by side</h2>${duel}</div></div>`;
+  }
+
+  // ================================================================ GAMES
+  async function viewGames(_, params) {
+    const d = await get("games.json");
+    const s = d.summary || {};
+    const gameCard = (g) => {
+      const fav = g.p_home >= 0.5 ? g.home : g.away;
+      const tr = (t, p, pts, qb) => `<div class="g-team ${t === fav ? "fav" : ""}">${logo(TEAMS[t])}<a href="#/team/${slugify(t)}">${esc(TEAMS[t] ? TEAMS[t].name : t)}</a><span class="small faint">${esc(qb || "")}</span><b>${isNum(pts) ? pts : pct(p)}</b></div>`;
+      const line = isNum(g.line) ? `<span class="pill" title="${esc(g.book || "Closing line")}">line ${g.line === 0 ? "PK" : (g.line < 0 ? `${esc(g.home)} ` : `${esc(g.away)} `) + "−" + Math.abs(g.line)}</span>` : "";
+      return `<div class="game"><div class="g-meta"><span class="small faint ellip">${dateFmt(g.date)} · ${timeFmt(g.date)}${g.neutral ? ` · ${esc(g.city || "neutral")}` : ""}</span>${line}</div>
+        ${tr(g.away, 1 - g.p_home, g.away_pts, g.qb_away)}${tr(g.home, g.p_home, g.home_pts, g.qb_home)}
+        <div class="prob"><i style="width:${(1 - g.p_home) * 100}%"></i><i style="width:${g.p_home * 100}%"></i></div>
+        <div class="g-foot"><span class="small muted">Model: ${esc(fav)} ${sgn(Math.abs(g.margin))} · ${Math.round(g.pts_away)}–${Math.round(g.pts_home)}</span><a class="small" href="#/matchup?a=${encodeURIComponent(g.home)}&b=${encodeURIComponent(g.away)}&site=${g.neutral ? "n" : "a"}&po=${g.stype === 3 ? 1 : 0}">lab →</a></div></div>`;
+    };
+    const byWk = (list) => { const m = new Map(); list.forEach((g) => { if (!m.has(g.label)) m.set(g.label, []); m.get(g.label).push(g); }); return [...m.entries()]; };
+    const up = byWk(d.upcoming).slice(0, 2).map(([l, gs]) => `<div class="wk-head"><h2>${esc(l)}</h2><span class="small faint">${gs.length} games</span></div><div class="games">${gs.map(gameCard).join("")}</div>`).join("");
+    const resRow = (g) => {
+      const won = g.home_pts > g.away_pts ? g.home : g.away_pts > g.home_pts ? g.away : null;
+      const pw = won === g.home ? g.p_home : 1 - g.p_home, hit = won && pw > 0.5;
+      return `<div class="res-row"><span class="faint small">${dateFmt(g.date).split(",")[0]}</span><span class="ellip">${teamLink(g.away)}</span><span class="sc">${g.away_pts}–${g.home_pts}</span><span class="ellip">${teamLink(g.home)}</span>
+        <span class="r small pre ${hit ? "pos" : won ? "neg" : ""}" title="Forecast before kickoff (${esc(g.src)})">${won ? `${hit ? "✓" : "✗"} ${pct(pw)}` : "tie"}</span></div>`;
+    };
+    const res = byWk(d.results.slice().reverse()).map(([l, gs]) => `<div class="wk-head"><h2>${esc(l)}</h2></div><div class="card flush">${gs.map(resRow).join("")}</div>`).join("");
+    const ln = s.lines;
+    app.innerHTML = `
+      <div class="page-head"><div><h1>Games</h1><p class="sub">Win probabilities and predicted scores for the coming week, from the expected starting quarterbacks and everything known now. Results this season sit next to the forecast made before kickoff.</p></div>${art("arc")}</div>
+      ${s.n ? `<div class="tiles"><div class="tile"><span class="k">Games graded</span><span class="v num">${s.n}</span><span class="r">${d.season} season</span></div>
+        <div class="tile"><span class="k">Picked the winner</span><span class="v num">${pct(s.accuracy)}</span><span class="r">ties excluded</span></div>
+        <div class="tile"><span class="k">Log loss</span><span class="v num">${fmt(s.log_loss, 3)}</span><span class="r">lower is better; coin flip 0.693</span></div>
+        <div class="tile"><span class="k">Avg. miss</span><span class="v num">${fmt(s.mae)}</span><span class="r">points on the margin</span></div>
+        ${ln ? `<div class="tile"><span class="k">vs closing line</span><span class="v num">${fmt(ln.model, 3)} / ${fmt(ln.line, 3)}</span><span class="r">model / line log loss, ${ln.n} games · ATS ${pct(ln.ats)}</span></div>` : ""}</div>` : ""}
+      ${up || `<div class="section card">No games scheduled.</div>`}
+      <div class="section"><h2>Results</h2><p class="note" style="margin-top:-4px">✓/✗ = the model's pick before kickoff, with its probability for the winner. Forecasts the site stored before kickoff are used where they exist; earlier games use the season-ahead model (trained only on past seasons).</p>${res}</div>`;
+  }
+
+  // ================================================================ STYLES
+  const SS = { blk: "offense", x: 0, y: 1, season: null };
+  async function viewStyles() {
+    await style();
+    if (!STYLE) { app.innerHTML = `<div class="card">No style model yet.</div>`; return; }
+    SS.season = SS.season || STYLE.current;
+    const seasons = Object.keys(STYLE.seasons).map(Number).sort((a, b) => b - a);
+    app.innerHTML = `
+      <div class="page-head"><div><h1>Team styles</h1><p class="sub">How a team plays, separate from how well. Each team-season gets a dozen tendencies per side of the ball from the play-by-play (how often it throws when the situation doesn't force it, how deep, how fast, from shotgun, on fourth down...), compared with the league that season. A factor analysis of every team-season since 2009 gives three named dimensions per side, and k-means gives five archetypes.</p></div>${art("latent")}</div>
+      <div class="controls">${seg("blk", [["offense", "Offense"], ["defense", "Defense"]], SS.blk)}
+        <select id="ss" aria-label="Season">${seasons.map((s) => `<option ${s === SS.season ? "selected" : ""}>${s}</option>`).join("")}</select>
+        <select id="sx" aria-label="X axis"></select><select id="sy" aria-label="Y axis"></select></div>
+      <div class="grid g2 top"><div class="card"><div class="map-wrap" id="map"></div></div><div id="archs"></div></div>
+      <div class="section grid g3" id="dims"></div>`;
+    onSeg("blk", (v) => { SS.blk = v; drawStyles(); });
+    $("#ss").addEventListener("change", (e) => { SS.season = Number(e.target.value); drawStyles(); });
+    $("#sx").addEventListener("change", (e) => { SS.x = Number(e.target.value); drawStyles(); });
+    $("#sy").addEventListener("change", (e) => { SS.y = Number(e.target.value); drawStyles(); });
+    drawStyles();
+  }
+  function drawStyles() {
+    const N = STYLE.names[SS.blk], key = SS.blk === "offense" ? "off" : "def", ak = SS.blk === "offense" ? "oa" : "da";
+    const opts = (cur) => N.dims.map((d, i) => `<option value="${i}" ${i === cur ? "selected" : ""}>${esc(d.name)}</option>`).join("");
+    $("#sx").innerHTML = opts(SS.x); $("#sy").innerHTML = opts(SS.y);
+    const rows = STYLE.seasons[SS.season] || [];
+    const W = 520, H = 420, P = 36, sc = (v) => Math.max(-3, Math.min(3, v));
+    const X = (v) => P + ((sc(v) + 3) / 6) * (W - 2 * P), Y = (v) => H - P - ((sc(v) + 3) / 6) * (H - 2 * P);
+    const cols = ["#2a78d6", "#eb6834", "#0c7a0c", "#8a3ffc", "#c98500"];
+    const dots = rows.map((r) => `<g class="pt" data-t="${esc(r.team)}"><circle class="dotm" cx="${X(r[key][SS.x])}" cy="${Y(r[key][SS.y])}" r="6" style="fill:${cols[r[ak]]}"/>
+      <text x="${X(r[key][SS.x]) + 8}" y="${Y(r[key][SS.y]) + 4}" font-size="10.5">${esc(TEAMS[r.team] ? TEAMS[r.team].abbr : r.team)}</text></g>`).join("");
+    $("#map").innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto"><g class="axis"><line x1="${P}" x2="${W - P}" y1="${Y(0)}" y2="${Y(0)}"/><line x1="${X(0)}" x2="${X(0)}" y1="${P}" y2="${H - P}"/></g>
+      <text x="${W - P}" y="${Y(0) - 6}" text-anchor="end" font-size="11">${esc(N.dims[SS.x].name)} →</text><text x="${X(0) + 6}" y="${P - 8}" font-size="11">↑ ${esc(N.dims[SS.y].name)}</text>${dots}</svg>`;
+    $$("#map .pt").forEach((g) => {
+      const r = rows.find((x) => x.team === g.dataset.t);
+      g.addEventListener("mousemove", (e) => showTip(`<b>${esc(r.team)}</b> · ${esc(N.archetypes[r[ak]].name)}<br>${N.dims.map((d, i) => `${esc(d.name)}: ${sgn(r[key][i], 2)}`).join("<br>")}`, e));
+      g.addEventListener("mouseleave", hideTip);
+      g.addEventListener("click", () => { location.hash = `#/team/${slugify(r.team)}`; });
+    });
+    $("#archs").innerHTML = N.archetypes.map((a, i) => {
+      const ts = rows.filter((r) => r[ak] === i);
+      return `<div class="card" style="margin-bottom:12px"><div class="id-card" style="--c:${cols[i]};border:0;padding:0 0 0 14px;box-shadow:none"><div class="arch" style="font-size:16px">${esc(a.name)}</div><p class="desc" style="margin:2px 0 8px">${esc(a.desc)}</p></div>
+        <div class="chips">${ts.map((r) => `<a class="chip" href="#/team/${slugify(r.team)}">${esc(r.team)}</a>`).join("") || `<span class="faint small">No teams this season.</span>`}</div></div>`;
+    }).join("");
+    const L = STYLE.loadings[SS.blk], labels = STYLE.labels[SS.blk];
+    $("#dims").innerHTML = N.dims.map((d, k) => {
+      const ld = L.features.map((f, j) => [f, L.loadings[k][j]]).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1])).slice(0, 6);
+      return `<div class="card factor-card"><h2>${esc(d.name)}</h2><p class="small muted" style="margin:0">High: ${esc(d.hi)}.<br>Low: ${esc(d.lo)}.</p><div class="loads">${ld.map(([f, v]) => `<div class="load"><span title="${esc(labels[f] || f)}">${esc(labels[f] || f)}</span><div class="bar"><i style="${v >= 0 ? `left:50%;width:${Math.min(Math.abs(v), 1) * 50}%;background:var(--accent)` : `right:50%;width:${Math.min(Math.abs(v), 1) * 50}%;background:var(--hot)`}"></i></div></div>`).join("")}</div></div>`;
+    }).join("");
+  }
+
+  // ================================================================ METHOD
+  async function viewMethod() {
+    const [bt, meta] = await Promise.all([get("backtest.json"), get("meta.json")]);
+    const btTable = (sub, title, note) => {
+      const S = bt.subsets[sub];
+      if (!S) return "";
+      const keys = bt.models.map((m) => m.key).filter((k) => S[k]);
+      const best = Math.min(...keys.map((k) => S[k].log_loss));
+      return `<h3 style="margin-top:18px">${title}</h3><div class="card flush tbl-wrap"><table><thead><tr><th class="l nosort">Model</th><th class="nosort">Games</th><th class="nosort">Log loss</th><th class="nosort">Brier</th><th class="nosort">Accuracy</th><th class="nosort">RMSE</th><th class="nosort hide-sm" title="Log loss minus the linear model's, with a 95% bootstrap interval">vs linear</th></tr></thead><tbody>
+        ${keys.map((k) => { const m = S[k], lab = bt.models.find((x) => x.key === k).label, v = m.vs_ref; return `<tr><td class="l">${k === "blend" ? `<b>${esc(lab)}</b>` : esc(lab)}</td><td>${m.n.toLocaleString()}</td><td class="${m.log_loss === best ? "best" : ""}">${fmt(m.log_loss, 4)}</td><td>${fmt(m.brier, 4)}</td><td>${pct(m.accuracy, 1)}</td><td>${fmt(m.rmse, 2)}</td><td class="hide-sm faint small">${v ? `${sgn(v.delta, 4)} (${sgn(v.lo, 4)} to ${sgn(v.hi, 4)})` : ""}</td></tr>`; }).join("")}</tbody></table></div>${note ? `<p class="note">${note}</p>` : ""}`;
+    };
+    const seasons = bt.by_season.map((r) => `<tr><td class="l">${r.season}</td><td>${r.n}</td>${["elo", "points", "kalman", "linear", "net", "blend"].map((k) => `<td>${fmt(r[k], 4)}</td>`).join("")}<td class="faint">${fmt(r.w_net, 1)}</td></tr>`).join("");
+    const prov = Object.entries(bt.line_providers || {}).map(([s, p]) => `${s}: ${p}`).join(", ");
+    app.innerHTML = `<div class="prose">
+      <div class="page-head"><div><h1>Method</h1><p class="sub">How hike2vec rates teams, forecasts games, values players, and prices the playoffs, and how well it does on seasons it never saw.</p></div>${art("vector")}</div>
+      <h2>Data</h2>
+      <p>Everything comes from ESPN's public API: every regular-season and playoff game since ${meta.first_season} (${meta.n_games.toLocaleString()} games), with box scores, play-by-play (down, distance, field position, clock, score, and the play text), the closing line where ESPN has one, rosters, depth charts, and the injury report. Preseason games and the Pro Bowl are skipped. Teams are keyed by nickname, and relocated teams (Rams, Chargers, Raiders) keep their history.</p>
+      <h2>Expected points</h2>
+      <p>Every play is scored in expected points (EP): the average value of the next score in the same half, from the offense's view, given the down, distance, field position, and time left. A gradient-boosted model learns it from every play since 2008. A first-and-10 at your own 25 is worth about one point; first-and-goal at the 2 is worth about six. EPA, expected points added, is the change in EP across a play, or the points scored on it minus the EP before it. A 5-yard gain on 3rd-and-4 is worth far more than the same gain on 3rd-and-12, and EPA knows the difference.</p>
+      <p>Offense and defense rates count passes (dropbacks, including sacks and scrambles) and designed runs, minus kneel-downs, spikes, and plays wiped out by penalties. ESPN's running score has blips in older games, so each side's score is cleaned (scores never go down) before points are assigned to plays.</p>
+      <h2>Ratings</h2>
+      <p>Each week, weighted ridge regressions solve for every team's offense and defense from that season's games so far, adjusted for opponent and home field: points per game, EPA per play, pass and run EPA, and success rate. The same fit at the end of each season becomes the prior for the next one. Two simpler ratings run alongside: Elo (the classic football version, with a margin-of-victory multiplier and a third of the way back to average between seasons) and a dynamic Kalman rating that drifts a little each week and a lot between seasons.</p>
+      <h2>Quarterbacks</h2>
+      <p>A quarterback's value is his EPA per dropback above that season's league average, shrunk toward a below-average prior until he has a few hundred dropbacks (most passers without a track record are backups or rookies). Last season counts 60 percent, the one before 36 percent. Before each game the model sees the starter's value and how it compares with the team's recent starters, because a team's ratings were built with its usual quarterback. For games not yet played, the starter is the latest one unless ESPN lists him out, then the depth chart. Leaving the quarterback out of the game model costs ${bt.ablation ? fmt(bt.ablation.delta, 4) : "about 0.008"} in log loss, the biggest single input after the ratings themselves.</p>
+      <h2>Game model</h2>
+      <p>The <b>linear model</b> is a ridge regression of the home margin on the differences between the two teams: net points and net EPA, this season and last, each also scaled by games played (so the model learns when to stop trusting last year), Elo, the Kalman rating, the quarterbacks, rest, travel, and home field. The <b>matchup network</b> is a small neural network (two hidden layers, an ensemble of five) on both teams' full feature vectors. Both are trained on every game in both orientations and are antisymmetric: swap the teams and the forecast flips. The live forecast blends them (${Math.round(meta.w_net * 100)} percent network). A win probability is Φ(margin / σ), with σ = ${fmt(meta.sigma)} points from out-of-sample errors. Home field is worth about ${fmt(meta.hfa)} points right now.</p>
+      <p><b>Power</b> is each team's average predicted margin against every other team on a neutral field, using its expected starting quarterback. Off and Def on the ratings page are the adjusted points scored and allowed per game, which is easier to read but isn't what the forecasts use.</p>
+      <h2>Backtest</h2>
+      <p>Season-ahead, ${bt.seasons[0]}–${bt.seasons[1]}: for each test season every model is trained only on earlier seasons, then predicts every game from features as of the week before. The blend weight and σ for each season also come only from earlier seasons. Log loss, lower is better (a coin flip scores 0.693):</p>
+      ${btTable("all", "All games")}
+      ${btTable("playoffs", "Playoff games", "Few games, so the differences here are mostly noise.")}
+      ${btTable("lines", "Games with a closing line", `The line is a benchmark only, never a model input. Providers: ${esc(prov) || "–"}. ESPN's older lines are a consensus; newer ones are DraftKings.`)}
+      <p>A sharp market still beats the model, as it should: lines see injuries, weather, and news the model doesn't. The model's job is to be the best honest public-data forecast, and to be checked against the market rather than tuned to it.</p>
+      <h3 style="margin-top:18px">By season (log loss)</h3><div class="card flush tbl-wrap"><table><thead><tr><th class="l nosort">Season</th><th class="nosort">Games</th><th class="nosort">Elo</th><th class="nosort">Adj. pts</th><th class="nosort">Kalman</th><th class="nosort">Linear</th><th class="nosort">Net</th><th class="nosort">Blend</th><th class="nosort">Net weight</th></tr></thead><tbody>${seasons}</tbody></table></div>
+      <h2>Players</h2>
+      <p>EPA is credited the usual public way: dropbacks to the passer, designed runs to the ball carrier, targets to the receiver (so passer and receiver overlap on completions). Each rate is shrunk toward a typical backup's rate and stated per play above the league average; Impact turns it into points per game above that backup. Offensive linemen and defenders don't appear in public play-by-play credit, so they get box-score lines only. This is a measure of production in context, not a full player rating.</p>
+      <h2>Playoff odds</h2>
+      <p>The rest of the regular season is played 10,000 times. Each game is priced by the game model; each simulated season also shifts every team's strength by a random amount from the Kalman rating's uncertainty, so an overrated team is overrated in all of its games at once (the per-game spread shrinks to keep the total calibrated). Seeding follows the NFL format: four division winners, then wild cards (three since 2020, two before). Ties go to head-to-head, then division or conference record, then a coin flip; the official tiebreakers have more steps that rarely matter, and once the regular season ends the official seeds are used. The higher seed hosts until the neutral-site Super Bowl.</p>
+      <h2>Team styles</h2>
+      <p>Tendencies per team-season: pass rate over expected in neutral situations (from a per-season model of pass probability by down, distance, field position, time, and score), deep-pass share, shotgun and no-huddle rates, pace, edge runs, scrambles, sacks, fourth-and-short aggressiveness, explosive plays, and success rates; on defense, what opponents do against it. Rates are shrunk toward the season mean by play count and z-scored within the season. A varimax factor analysis gives three dimensions per side, k-means gives five archetypes, and the names are written by hand.</p>
+      <h2>Code</h2>
+      <p>Open source: <a href="https://github.com/mkearney/hike2vec">github.com/mkearney/hike2vec</a>. Updated ${esc(meta.updated)}.</p>
+    </div>`;
+  }
+
+  route();
+})();

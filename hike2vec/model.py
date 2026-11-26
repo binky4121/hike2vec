@@ -187,6 +187,9 @@ def backtest(t: pd.DataFrame, last_season: int) -> pd.DataFrame:
         r = test[["season", "event_id", "wk", "stype", "margin", "home_line", "line_provider", "a_team", "b_team"]].copy()
         for k in ("elo", "points", "kalman", "linear", "net"):
             r[k] = M[k].predict(test)
+        # ablation: the linear model without the quarterback inputs
+        noqb = lambda d: d.assign(a_qb_val=0.0, b_qb_val=0.0, a_qb_delta=0.0, b_qb_delta=0.0)  # noqa: E731
+        r["linear_noqb"] = Linear().fit(noqb(train)).predict(noqb(test))
         r["total_pred"] = M["total"].predict(test)
         r["total"] = test["total"].to_numpy()
         out.append(r)
@@ -264,6 +267,15 @@ def summarize(bt: pd.DataFrame, line_sigma: float) -> dict:
             "subsets": res, "by_season": by_season, "line_sigma": line_sigma,
             "line_providers": lines.groupby("season")["line_provider"].first().to_dict() if len(lines) else {},
             "total_rmse": float(np.sqrt(((bt["total_pred"] - bt["total"]) ** 2).mean()))}
+
+
+def ablation(bt: pd.DataFrame) -> dict:
+    y = outcome(bt["margin"])
+    a = log_loss(y, prob(bt["linear_noqb"], bt["sigma"]))
+    b = log_loss(y, prob(bt["linear"], bt["sigma"]))
+    lo, hi = _boot_ci(a - b)
+    return {"what": "linear model without quarterback inputs", "n": int(len(bt)), "with_qb": float(b.mean()),
+            "without_qb": float(a.mean()), "delta": float((a - b).mean()), "lo": lo, "hi": hi}
 
 
 def save_live(M: dict, meta: dict):
