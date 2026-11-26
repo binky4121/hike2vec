@@ -3,7 +3,7 @@
 The logo is the bracket mark (a horizontal football between vector brackets) next to the wordmark "hike2vec" with a
 leather-brown 2. It is hoop2vec's mark with the ball swapped. The mark also stands alone (favicon, app icons,
 loading state, home hero). Spot art: Seam Vector (ratings: the ball's seam runs on into
-an arrow), Football Net (the matchup network, footballs as inputs), Pass Arc (forecasts: a pass toward the goalposts)
+an arrow), Play Call (the matchup model: O's, X's and routes), Pass Arc (forecasts: a pass toward the goalposts)
 and Style Ball (team identities scattered in a football-shaped space).
 
 Inline SVGs carry no colors of their own: classes map to theme tokens in style.css (``.art .ink`` etc.), so every
@@ -15,7 +15,7 @@ import math
 
 DEFAULTS = {"f-ink": ("fill", "#111110"), "s-ink": ("stroke", "#111110"), "f-ball": ("fill", "#9c4f26"),
             "s-ball": ("stroke", "#9c4f26"), "f-cut": ("fill", "#f6f6f4"), "s-cut": ("stroke", "#f6f6f4"),
-            "f-blue": ("fill", "#2a78d6"), "f-soft": ("fill", "#fde3d7")}
+            "f-blue": ("fill", "#2a78d6"), "s-blue": ("stroke", "#2a78d6"), "f-soft": ("fill", "#fde3d7")}
 BALL = "#9c4f26"
 
 
@@ -93,14 +93,31 @@ def _vector() -> str:
             '<path class="f-ink s-ink" d="M99 49L113 60L99 71Z" stroke-width="3" stroke-linejoin="round"/>')
 
 
+def _head(tip, frm, cls: str, size: float = 9.0) -> str:
+    """A filled arrowhead at ``tip``, pointing away from ``frm``."""
+    dx, dy = tip[0] - frm[0], tip[1] - frm[1]
+    n = math.hypot(dx, dy) or 1
+    ux, uy = dx / n, dy / n
+    bx, by = tip[0] - ux * size, tip[1] - uy * size
+    px, py = -uy * size * 0.55, ux * size * 0.55
+    return (f'<path class="{cls}" d="M{_r(tip[0])} {_r(tip[1])}L{_r(bx + px)} {_r(by + py)}L{_r(bx - px)} {_r(by - py)}Z"/>')
+
+
 def _neural() -> str:
-    """The matchup network: footballs feed a small network, left to right."""
-    layers = [[(22, 20), (22, 46), (22, 74), (22, 100)], [(64, 34), (64, 60), (64, 86)], [(102, 47), (102, 73)]]
-    edges = "".join(f"M{p[0]} {p[1]}L{q[0]} {q[1]}" for A, B in zip(layers, layers[1:]) for p in A for q in B)
-    out = f'<path class="s-ink" d="{edges}" fill="none" stroke-width="2.2" stroke-linecap="round" opacity=".9"/>'
-    out += "".join(_fb(x, y, 21, lw=1.4) for x, y in layers[0])
-    out += "".join(f'<circle class="f-ink s-cut" cx="{x}" cy="{y}" r="6" stroke-width="2.5"/>' for x, y in layers[1])
-    out += "".join(f'<circle class="f-blue s-cut" cx="{x}" cy="{y}" r="6.5" stroke-width="2.5"/>' for x, y in layers[2])
+    """The matchup model as a play call: O's on the line, routes with arrowheads, X's for the defense."""
+    out = '<path class="s-ink" d="M8 84H112" stroke-width="2" stroke-dasharray="4 4" opacity=".55"/>'
+    # routes: a post on the left, a go up the middle, a curling slant on the right (the brand-colored one)
+    out += '<path class="s-ink" d="M26 84V50L42 32" fill="none" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>'
+    out += _head((46, 27.5), (42, 32), "f-ink", 10)
+    out += '<path class="s-ink" d="M60 82V30" fill="none" stroke-width="4.5" stroke-linecap="round"/>'
+    out += _head((60, 22), (60, 30), "f-ink", 10)
+    out += '<path class="s-ball" d="M94 84Q94 52 76 42" fill="none" stroke-width="4.5" stroke-linecap="round"/>'
+    out += _head((71, 39.5), (76, 42), "f-ball", 11)
+    # the offense: O's on the line of scrimmage
+    out += "".join(f'<circle class="f-cut s-ink" cx="{x}" cy="96" r="8" stroke-width="4"/>' for x in (26, 60, 94))
+    # the defense: X's
+    for x, y in ((40, 58), (82, 62)):
+        out += f'<path class="s-blue" d="M{x - 6} {y - 6}L{x + 6} {y + 6}M{x + 6} {y - 6}L{x - 6} {y + 6}" stroke-width="4.5" stroke-linecap="round"/>'
     return out
 
 

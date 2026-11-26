@@ -85,7 +85,7 @@ p { margin: 0 0 .8em; }
 .art .s-ink { stroke: var(--text); } .art .f-ink { fill: var(--text); }
 .art .f-ball { fill: var(--brand); } .art .s-ball { stroke: var(--brand); }
 .art .s-cut { stroke: var(--art-cut); } .art .f-cut { fill: var(--art-cut); }
-.art .f-blue { fill: var(--accent); } .art .f-soft { fill: var(--hot-soft); }
+.art .f-blue { fill: var(--accent); } .art .s-blue { stroke: var(--accent); } .art .f-soft { fill: var(--hot-soft); }
 .card .art { --art-cut: var(--surface); }
 .page-head:has(> .spot) { flex-wrap: nowrap; align-items: center; }
 .page-head:has(> .spot) > div { min-width: 0; }
