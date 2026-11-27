@@ -37,9 +37,9 @@ def _r(x: float) -> str:
 MARK_VIEWBOX = "9 22 102 76"
 BRACKETS = "M33 27L14 60L33 93M87 27L106 60L87 93"
 # a horizontal football: two arcs meeting at pointed tips, a seam with stitches, and a stripe near each end
-BALL_PATH = "M30 60C40 39 80 39 90 60C80 81 40 81 30 60Z"
+BALL_PATH = "M29 60C40 33 80 33 91 60C80 87 40 87 29 60Z"
 LACES = "M47 60H73M51 54V66M57 54V66M63 54V66M69 54V66"
-STRIPES = "M40 47Q44 60 40 73M80 47Q76 60 80 73"
+STRIPES = "M40 46.5Q44 60 40 73.5M80 46.5Q76 60 80 73.5"
 
 
 def _ball(cut_w: float = 3.2) -> str:
@@ -186,7 +186,7 @@ def draw_mark(img, x: float, y: float, height: float, ink: str = "#111110", ball
         return [((1 - t) ** 3 * p0[0] + 3 * (1 - t) ** 2 * t * p1[0] + 3 * (1 - t) * t * t * p2[0] + t ** 3 * p3[0],
                  (1 - t) ** 3 * p0[1] + 3 * (1 - t) ** 2 * t * p1[1] + 3 * (1 - t) * t * t * p2[1] + t ** 3 * p3[1])
                 for t in (i / n for i in range(n + 1))]
-    outline = cubic((30, 60), (40, 39), (80, 39), (90, 60)) + cubic((90, 60), (80, 81), (40, 81), (30, 60))
+    outline = cubic((29, 60), (40, 33), (80, 33), (91, 60)) + cubic((91, 60), (80, 87), (40, 87), (29, 60))
     mask = Image.new("L", (W, H), 0)
     ImageDraw.Draw(mask).polygon([tx(*rot(*p)) for p in outline], fill=255)
     lace = Image.new("L", (W, H), 0)
