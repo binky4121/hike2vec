@@ -100,3 +100,18 @@ def test_seeding_and_head_to_head():
     seeds = playoffs.seed(R, np.random.default_rng(0), 7)
     assert len(seeds["AFC"]) == 7 and len(seeds["NFC"]) == 7
     assert len(set(seeds["AFC"]) | set(seeds["NFC"])) == 14
+
+
+def test_live_activity_and_new_finals(monkeypatch):
+    import datetime as dt
+    from hike2vec import live
+    now = dt.datetime(2026, 11, 29, 18, 0, tzinfo=dt.timezone.utc)
+    ev = [{"id": "1", "state": "post", "completed": True, "kickoff": now - dt.timedelta(hours=4), "name": "A@B"},
+          {"id": "2", "state": "pre", "completed": False, "kickoff": now + dt.timedelta(minutes=90), "name": "C@D"}]
+    assert not live.is_active(ev, 60, now)
+    assert live.is_active(ev, 120, now)
+    assert live.is_active([{**ev[1], "state": "in"}], 0, now)
+    monkeypatch.setattr(live, "finals_on_site", lambda: {"1"})
+    assert live.new_finals(ev) == []
+    monkeypatch.setattr(live, "finals_on_site", lambda: set())
+    assert [e["id"] for e in live.new_finals(ev)] == ["1"]

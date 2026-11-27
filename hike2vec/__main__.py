@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import sys
 
-MODES = ("daily", "live", "train", "backtest", "all", "publish", "site", "check")
+MODES = ("daily", "live", "train", "backtest", "all", "publish", "site", "check", "watch", "active")
 
 
 def main(argv=None):
@@ -20,9 +20,11 @@ def main(argv=None):
         from . import site
         site.write()
         return
-    if mode == "check":
+    if mode in ("check", "watch", "active"):
         from . import live
-        sys.exit(0 if live.check() else 1)
+        arg = float(argv[1]) if len(argv) > 1 else None
+        ok = live.check() if mode == "check" else live.watch(arg or 45) if mode == "watch" else live.active(arg or 120)
+        sys.exit(0 if ok else 1)
     from . import pipeline
     pipeline.run(mode)
 

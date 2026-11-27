@@ -126,6 +126,8 @@ python -m hike2vec all        # backtest + publish
 python -m hike2vec publish    # re-export from the cached data, no network
 python -m hike2vec site       # rewrite the page shells and crawl files
 python -m hike2vec check      # exit 0 if ESPN has a final the site doesn't (standard library only)
+python -m hike2vec watch 45   # poll while games are on; exit 0 at the first new final
+python -m hike2vec active 120 # exit 0 if a game is in progress or kicks off within 120 minutes
 ```
 
 A fresh data cache downloads every game since 2008 (about 5,000 compact summaries) in two or three minutes; after
@@ -135,8 +137,13 @@ that only the current season is fetched. A full refresh takes about a minute. Re
 ### Automation
 
 * `.github/workflows/daily.yml`: every morning, the full refresh, committed.
-* `.github/workflows/live.yml`: every 15 minutes, a standard-library check of ESPN's scoreboard; only when a game has
-  ended does it install, refresh, commit, and redeploy.
+* `.github/workflows/live.yml`: updates the site within a few minutes of every final (`hike2vec/live.py`).
+  GitHub's cron is best-effort and can go hours without firing, so a live run doesn't just look once. While games
+  are in progress or kick off within two hours, it polls ESPN's scoreboard every minute (up to 45 minutes) and
+  refreshes as soon as a game ends that the site doesn't have. The refresh takes about a minute, then the run
+  commits and redeploys. At the end of each run, if games are still going, it starts its own next run, so one cron
+  firing carries the updates through a whole slate. With no games near, a run takes a few seconds and installs
+  nothing. Games that ended in the last 36 hours are re-fetched on every refresh, in case ESPN corrects a stat.
 * `.github/workflows/retrain.yml`: monthly retrain and backtest, or on demand.
 * `.github/workflows/pages.yml`: deploys `docs/` to GitHub Pages. The other workflows call it after they push.
 * `.github/workflows/tests.yml`: unit tests.

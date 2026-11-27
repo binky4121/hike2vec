@@ -63,19 +63,19 @@ def schedule(season: int, refresh: bool | None = None) -> list[dict]:
     """Every regular-season and postseason game of a season (preseason and the Pro Bowl skipped)."""
     if refresh is None:
         refresh = season >= current_season()
-    rows = []
     weeks = [(2, w) for w in range(1, regular_weeks(season) + 1)] + [(3, w) for w in (1, 2, 3, 5)]
-    for stype, week in weeks:
+
+    def one(sw):
+        stype, week = sw
         path = RAW / "scoreboard" / str(season) / f"{stype}-{week:02d}.json.gz"
         try:
             d = cached_json(_week_url(season, stype, week), path, refresh=refresh)
         except Exception as e:
             print(f"  scoreboard {season} {stype}/{week}: {e}")
-            continue
-        for e in d.get("events", []):
-            r = _event_row(e, season, stype, week)
-            if r:
-                rows.append(r)
+            return []
+        return [r for r in (_event_row(e, season, stype, week) for e in d.get("events", [])) if r]
+    with ThreadPoolExecutor(6) as ex:
+        rows = [r for rs in ex.map(one, weeks) for r in rs]
     seen, out = set(), []
     for r in rows:
         if r["event_id"] not in seen:
@@ -162,14 +162,23 @@ def summary(season: int, event_id: str, refresh: bool = False) -> dict:
 
 
 def fetch_summaries(events: list[dict], workers: int = 6) -> int:
-    """Download the compact summary of every finished game not yet on disk. Returns how many were fetched."""
-    todo = [e for e in events if e["completed"] and not summary_path(e["season"], e["event_id"]).exists()]
+    """Download the compact summary of every finished game not yet on disk, and again for games that ended in the
+    last 36 hours (stat corrections). Returns how many were fetched."""
+    now = now_utc()
+
+    def recent(e):
+        try:
+            kick = dt.datetime.fromisoformat(str(e["date"]).replace("Z", "+00:00"))
+        except ValueError:
+            return False
+        return now - kick < dt.timedelta(hours=36)
+    todo = [e for e in events if e["completed"] and (not summary_path(e["season"], e["event_id"]).exists() or recent(e))]
     if not todo:
         return 0
 
     def one(e):
         try:
-            summary(e["season"], e["event_id"])
+            summary(e["season"], e["event_id"], refresh=True)
             return 1
         except Exception as ex:
             print(f"  summary {e['event_id']}: {ex}")
@@ -201,12 +210,11 @@ def injuries() -> list[dict]:
 
 def depth_qbs(team_ids: list[str], season: int) -> dict[str, list[dict]]:
     """Each team's quarterbacks in depth-chart order (the starter first), from ESPN's depth chart."""
-    out = {}
-    for tid in team_ids:
+    def one(tid):
         try:
             d = get_json(f"https://sports.core.api.espn.com/v2/sports/football/leagues/nfl/seasons/{season}/teams/{tid}/depthcharts")
         except Exception:
-            continue
+            return tid, None
         for chart in d.get("items", []):
             pos = (chart.get("positions") or {}).get("qb")
             if not pos:
@@ -218,9 +226,10 @@ def depth_qbs(team_ids: list[str], season: int) -> dict[str, list[dict]]:
                 if aid:
                     ath.append({"id": aid, "rank": a.get("rank")})
             if ath:
-                out[tid] = ath
-                break
-    return out
+                return tid, ath
+        return tid, None
+    with ThreadPoolExecutor(6) as ex:
+        return {t: a for t, a in ex.map(one, team_ids) if a}
 
 
 def now_utc() -> dt.datetime:

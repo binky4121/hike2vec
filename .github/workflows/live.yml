@@ -1,65 +1,72 @@
 name: live
 
-# Every 15 minutes: a standard-library check of ESPN's scoreboard. Only when a game has ended that the site doesn't
-# have yet does it install dependencies, refresh (about a minute plus setup), commit, and redeploy.
+# Updates the site within a few minutes of every final.
+#
+# GitHub's cron is best-effort (it can go hours without firing), so a run doesn't just look once: while games are in
+# progress or about to kick off it polls ESPN's scoreboard every minute, for up to 45 minutes, and refreshes as soon
+# as a game ends that the site doesn't have yet (about a minute, then commit and deploy). At the end of every run, if
+# games are still going or start within two hours, it starts its own next run. One cron firing carries the updates
+# through a whole slate; with no games near, a run takes a few seconds. The checks use only the standard library.
 
 on:
   schedule:
-    - cron: "*/15 * * * *"
+    - cron: "*/10 * * * *"
   workflow_dispatch:
     inputs:
       force:
-        description: "Refresh even if no new finals"
+        description: "Refresh now even if there are no new finals"
         type: boolean
         default: false
 
 permissions:
   contents: write
+  actions: write          # lets a run start the next one
 
 concurrency:
-  group: hike2vec-refresh
+  group: hike2vec-live
   cancel-in-progress: false
 
 jobs:
   live:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 70
     outputs:
-      updated: ${{ steps.check.outputs.updated }}
+      updated: ${{ steps.watch.outputs.updated }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - name: Any new finals?
-        id: check
+          cache: pip
+      - name: Wait for a final (polls while games are on)
+        id: watch
         run: |
-          if [ "${{ inputs.force }}" = "true" ] || python -m hike2vec check; then
+          if [ "${{ inputs.force }}" = "true" ] || python -m hike2vec watch 45; then
             echo "updated=true" >> "$GITHUB_OUTPUT"
           else
             echo "updated=false" >> "$GITHUB_OUTPUT"
           fi
       - name: Install
-        if: steps.check.outputs.updated == 'true'
+        if: steps.watch.outputs.updated == 'true'
         run: pip install -r requirements.txt
       - name: Restore data cache
-        if: steps.check.outputs.updated == 'true'
+        if: steps.watch.outputs.updated == 'true'
         uses: actions/cache/restore@v4
         with:
           path: data/nfl
           key: hike2vec-data-nfl-${{ github.run_id }}
           restore-keys: hike2vec-data-nfl-
       - name: Live refresh
-        if: steps.check.outputs.updated == 'true'
+        if: steps.watch.outputs.updated == 'true'
         run: python -m hike2vec live --nfl
       - name: Save data cache
-        if: always() && steps.check.outputs.updated == 'true'
+        if: always() && steps.watch.outputs.updated == 'true'
         uses: actions/cache/save@v4
         with:
           path: data/nfl
           key: hike2vec-data-nfl-${{ github.run_id }}
       - name: Commit results
-        if: steps.check.outputs.updated == 'true'
+        if: steps.watch.outputs.updated == 'true'
         run: |
           git config user.name "Michael W. Kearney"
           git config user.email "13401460+mkearney@users.noreply.github.com"
@@ -72,6 +79,14 @@ jobs:
           git add docs
           git diff --cached --quiet || git commit -q -m "Page shells"
           git push
+      - name: Keep going while games are on
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if python -m hike2vec active 120; then
+            gh workflow run live.yml --ref main --repo "${{ github.repository }}"
+          fi
 
   deploy:
     needs: live
