@@ -41,8 +41,13 @@
   const erf = (x) => { const t = 1 / (1 + 0.3275911 * Math.abs(x)); const y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x); return x >= 0 ? y : -y; };
   const Phi = (z) => 0.5 * (1 + erf(z / Math.SQRT2));
   const rec = (t) => `${t.w}-${t.l}${t.t ? "-" + t.t : ""}`;
-  const dateFmt = (d) => { const x = new Date(d); return isNaN(x) ? "" : x.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }); };
-  const timeFmt = (d) => { const x = new Date(d); return isNaN(x) ? "" : x.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }); };
+  // dates and kickoff times in the visitor's own time zone (Eastern, Detroit, when the browser doesn't say)
+  const TZ = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "America/Detroit"; } catch (e) { return "America/Detroit"; } })();
+  const inTZ = (d, opts, f = "toLocaleTimeString") => { try { return d[f](undefined, { ...opts, timeZone: TZ }); } catch (e) { return d[f](undefined, { ...opts, timeZone: "America/Detroit" }); } };
+  const dateFmt = (d) => { const x = new Date(d); return isNaN(x) ? "" : inTZ(x, { weekday: "short", month: "short", day: "numeric" }, "toLocaleDateString"); };
+  const timeFmt = (d) => { const x = new Date(d); return isNaN(x) ? "" : inTZ(x, { hour: "numeric", minute: "2-digit", timeZoneName: "short" }); };
+  const dayKey = (d) => { const p = {}; new Intl.DateTimeFormat("en-US", { year: "numeric", month: "2-digit", day: "2-digit", timeZone: TZ }).formatToParts(d).forEach((x) => (p[x.type] = x.value)); return `${p.year}-${p.month}-${p.day}`; };
+  const boardDay = () => dayKey(new Date(Date.now() - 4 * 3600e3));  // "today" on the Games page rolls over at 4 a.m., so late finals stay up overnight
   function pctRank(values, v) {
     if (!isNum(v)) return null;
     let below = 0;
@@ -538,17 +543,30 @@
   async function viewGames(_, params) {
     const d = await get("games.json");
     const s = d.summary || {};
+    // finals from today stay on the board (with the score) until the day rolls over; they also go to the results list
+    const today = boardDay();
+    const finals = d.results.filter((g) => !isNaN(new Date(g.date)) && dayKey(new Date(g.date)) === today).map((g) => ({ ...g, final: true }));
+    const done = new Set(finals.map((g) => g.id));
+    const board = [...finals, ...d.upcoming.filter((g) => !done.has(g.id))].sort((a, b) => String(a.date).localeCompare(String(b.date)));
     const gameCard = (g) => {
       const fav = g.p_home >= 0.5 ? g.home : g.away;
-      const tr = (t, p, pts, qb) => `<div class="g-team ${t === fav ? "fav" : ""}">${logo(TEAMS[t])}<a href="#/team/${slugify(t)}">${esc(TEAMS[t] ? TEAMS[t].name : t)}</a><span class="small faint">${esc(qb || "")}</span><b>${isNum(pts) ? pts : pct(p)}</b></div>`;
+      const fin = !!g.final, won = fin ? (g.home_pts > g.away_pts ? g.home : g.away_pts > g.home_pts ? g.away : null) : null;
+      const tr = (t, p, pts, qb) => {
+        const cls = fin ? (won === t ? "won" : won ? "lost" : "") : (t === fav ? "fav" : "");
+        return `<div class="g-team ${cls}">${logo(TEAMS[t])}<a href="#/team/${slugify(t)}">${esc(TEAMS[t] ? TEAMS[t].name : t)}</a><span class="small faint">${won === t ? `<span class="win-check" title="Winner">✓</span> ` : ""}${esc(qb || "")}</span><b>${isNum(pts) ? pts : pct(p)}</b></div>`;
+      };
       const line = isNum(g.line) ? `<span class="pill" title="${esc(g.book || "Closing line")}">line ${g.line === 0 ? "PK" : (g.line < 0 ? `${esc(g.home)} ` : `${esc(g.away)} `) + "−" + Math.abs(g.line)}</span>` : "";
-      return `<div class="game"><div class="g-meta"><span class="small faint ellip">${dateFmt(g.date)} · ${timeFmt(g.date)}${g.neutral ? ` · ${esc(g.city || "neutral")}` : ""}</span>${line}</div>
+      const pw = won === g.home ? g.p_home : 1 - g.p_home, hit = won && pw > 0.5;
+      const foot = fin
+        ? `<span class="small muted">Pre-game: ${esc(fav)} ${pct(Math.max(g.p_home, 1 - g.p_home))} · ${won ? `<span class="${hit ? "pos" : "neg"}">${hit ? "✓ called it" : "✗ missed"}</span>` : "tie"}</span>`
+        : `<span class="small muted">Model: ${esc(fav)} ${sgn(Math.abs(g.margin))} · ${Math.round(g.pts_away)}–${Math.round(g.pts_home)}</span>`;
+      return `<div class="game${fin ? " final" : ""}"><div class="g-meta"><span class="small faint ellip">${dateFmt(g.date)} · <span class="g-time">${timeFmt(g.date)}</span>${g.neutral ? ` · ${esc(g.city || "neutral")}` : ""}</span>${fin ? `<span class="pill final-pill">Final${g.ot ? "/OT" : ""}</span>` : line}</div>
         ${tr(g.away, 1 - g.p_home, g.away_pts, g.qb_away)}${tr(g.home, g.p_home, g.home_pts, g.qb_home)}
         <div class="prob"><i style="width:${(1 - g.p_home) * 100}%"></i><i style="width:${g.p_home * 100}%"></i></div>
-        <div class="g-foot"><span class="small muted">Model: ${esc(fav)} ${sgn(Math.abs(g.margin))} · ${Math.round(g.pts_away)}–${Math.round(g.pts_home)}</span><a class="small" href="#/matchup?a=${encodeURIComponent(g.home)}&b=${encodeURIComponent(g.away)}&site=${g.neutral ? "n" : "a"}&po=${g.stype === 3 ? 1 : 0}">lab →</a></div></div>`;
+        <div class="g-foot">${foot}<a class="small" href="#/matchup?a=${encodeURIComponent(g.home)}&b=${encodeURIComponent(g.away)}&site=${g.neutral ? "n" : "a"}&po=${g.stype === 3 ? 1 : 0}">lab →</a></div></div>`;
     };
     const byWk = (list) => { const m = new Map(); list.forEach((g) => { if (!m.has(g.label)) m.set(g.label, []); m.get(g.label).push(g); }); return [...m.entries()]; };
-    const up = byWk(d.upcoming).slice(0, 2).map(([l, gs]) => `<div class="wk-head"><h2>${esc(l)}</h2><span class="small faint">${gs.length} games</span></div><div class="games">${gs.map(gameCard).join("")}</div>`).join("");
+    const up = byWk(board).slice(0, 2).map(([l, gs]) => { const nd = gs.filter((g) => g.final).length; return `<div class="wk-head"><h2>${esc(l)}</h2><span class="small faint">${gs.length} games${nd ? ` · ${nd} final` : ""}</span></div><div class="games">${gs.map(gameCard).join("")}</div>`; }).join("");
     const resRow = (g) => {
       const won = g.home_pts > g.away_pts ? g.home : g.away_pts > g.home_pts ? g.away : null;
       const pw = won === g.home ? g.p_home : 1 - g.p_home, hit = won && pw > 0.5;
@@ -556,6 +574,7 @@
         <span class="r small pre ${hit ? "pos" : won ? "neg" : ""}" title="Forecast before kickoff (${esc(g.src)})">${won ? `${hit ? "✓" : "✗"} ${pct(pw)}` : "tie"}</span></div>`;
     };
     const res = byWk(d.results.slice().reverse()).map(([l, gs]) => `<div class="wk-head"><h2>${esc(l)}</h2></div><div class="card flush">${gs.map(resRow).join("")}</div>`).join("");
+    const tzName = (inTZ(new Date(), { timeZoneName: "short" }).split(" ").pop() || "").replace(/[^A-Za-z0-9+\-:]/g, "");
     const ln = s.lines;
     app.innerHTML = `
       <div class="page-head"><div><h1>Games</h1><p class="sub">Win probabilities and predicted scores for the coming week, from the expected starting quarterbacks and everything known now. Results this season sit next to the forecast made before kickoff.</p></div>${art("arc")}</div>
@@ -564,6 +583,7 @@
         <div class="tile"><span class="k">Log loss</span><span class="v num">${fmt(s.log_loss, 3)}</span><span class="r">lower is better; coin flip 0.693</span></div>
         <div class="tile"><span class="k">Avg. miss</span><span class="v num">${fmt(s.mae)}</span><span class="r">points on the margin</span></div>
         ${ln ? `<div class="tile"><span class="k">vs closing line</span><span class="v num">${fmt(ln.model, 3)} / ${fmt(ln.line, 3)}</span><span class="r">model / line log loss, ${ln.n} games · ATS ${pct(ln.ats)}</span></div>` : ""}</div>` : ""}
+      <p class="note">Kickoff times are in your time zone${tzName ? ` (${esc(tzName)})` : ""}. Today's finals stay on the schedule with the score until the day is over.</p>
       ${up || `<div class="section card">No games scheduled.</div>`}
       <div class="section"><h2>Results</h2><p class="note" style="margin-top:-4px">✓/✗ = the model's pick before kickoff, with its probability for the winner. Forecasts the site stored before kickoff are used where they exist; earlier games use the season-ahead model (trained only on past seasons).</p>${res}</div>`;
   }

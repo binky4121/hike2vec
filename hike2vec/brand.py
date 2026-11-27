@@ -204,11 +204,12 @@ def draw_mark(img, x: float, y: float, height: float, ink: str = "#111110", ball
 
 
 def icons(out_dir):
-    """icon-32.png, apple-touch-icon.png (180) and icon-512.png."""
+    """icon-32.png, apple-touch-icon.png (180) and icon-512.png: the logo mark alone on a transparent background,
+    laces cut out, like the SVG favicon."""
     from PIL import Image
-    for name, size, bg in (("icon-32.png", 32, None), ("apple-touch-icon.png", 180, "#f6f6f4"), ("icon-512.png", 512, "#f6f6f4")):
-        img = Image.new("RGBA", (size, size), (0, 0, 0, 0) if bg is None else bg)
-        h = size * (0.62 if bg is None else 0.5)
+    for name, size in (("icon-32.png", 32), ("apple-touch-icon.png", 180), ("icon-512.png", 512)):
+        img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+        h = size * 0.70
         wdt = h * 102 / 76
-        draw_mark(img, (size - wdt) / 2, (size - h) / 2, h, cut=None if bg is None else bg)
+        draw_mark(img, (size - wdt) / 2, (size - h) / 2, h, cut=None)
         img.save(out_dir / name)
