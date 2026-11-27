@@ -471,3 +471,5 @@ table.zones td:first-child { min-width: 128px; }
 .wk-head h2 { margin: 0; font-size: 16px; }
 .post-grid { display: grid; grid-template-columns: repeat(4, minmax(170px, 1fr)); gap: 12px; min-width: 720px; }
 .post-grid h4 { margin: 0 0 6px; font-size: 11px; color: var(--text-3); text-transform: uppercase; letter-spacing: .08em; }
+.lb-nm { display: flex; flex-direction: column; line-height: 1.25; max-width: none !important; }
+.lb-nm b, .lb-nm .small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

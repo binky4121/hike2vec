@@ -305,6 +305,14 @@ def publish(st: dict):
     pl = _players(st, key, TM)
     # ---------------------------------------------------------------- teams
     _teams(st, key, TM, rows, results, upcoming, PH, pl, sty)
+    # ---------------------------------------------------------------- college: NFL draft prospects
+    if COLLEGE and (st.get("mode") != "live" or not (SITE_DATA / "prospects.json").exists()):   # daily is often enough
+        from . import prospects
+        try:
+            prospects.publish(st, write, key, retrain=st.get("mode") in ("train", "backtest", "all"))
+            log("  prospects written")
+        except Exception as e:   # the board is extra: a failure here shouldn't stop the ratings from publishing
+            log(f"  prospects skipped: {e!r}")
     # ---------------------------------------------------------------- matchup lab: model + team vectors
     lin = M["linear"]
     write("model.json", {"lin": {"names": model.LIN_NAMES, "coef": [round(float(c), 6) for c in lin.coef]},

@@ -36,6 +36,13 @@ jobs:
           path: data/${{ matrix.league }}
           key: hike2vec-data-${{ matrix.league }}-${{ github.run_id }}
           restore-keys: hike2vec-data-${{ matrix.league }}-
+      - name: Restore NFL data cache (college prospect models learn from NFL careers)
+        if: matrix.league == 'cfb'
+        uses: actions/cache/restore@v4
+        with:
+          path: data/nfl
+          key: hike2vec-data-nfl-${{ github.run_id }}
+          restore-keys: hike2vec-data-nfl-
       - run: python -m hike2vec all --${{ matrix.league }}
       - name: Save data cache
         if: always()

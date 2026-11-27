@@ -159,6 +159,56 @@ games are on the higher seed's campus; everything after is neutral. Once ESPN li
 seeds are used. The committee also weighs head-to-head, quality wins, and the eye test, so the bubble deserves some
 suspicion. FCS teams are rated and forecast, but the FCS playoff isn't simulated.
 
+### NFL draft prospects
+
+The college side has a Prospects tab: a projected board for the next NFL draft and the chance each player becomes an
+NFL regular (`prospects.py`, data in `draft.py`). It's built like hoop2vec's NBA prospects page, on football data.
+
+* **Data.** Every college player-season since 2008: per-game production, shares of the team's production
+  (targets, carries, yards, tackles, sacks, tackles for loss, passes defensed), EPA per play, last season, career
+  totals, team and conference strength, and how many players the school has had drafted in the last three drafts.
+  College box scores carry almost no defensive stats before 2023, so defenders' season totals come from ESPN's
+  stats pages (all FBS teams, and the FCS players ESPN lists). Bios give position, listed height and weight, and
+  class. ESPN's recruiting classes give the year a player left high school; he can't be drafted until three years
+  later. Every NFL draft since 2009 comes from ESPN with each pick, and ESPN uses one athlete id in college and the
+  NFL, so a pick links straight to the player's college box scores (older players carry a separate NFL id, taken
+  from the college bio's link to the NFL profile). Offensive linemen have no individual stats in public box scores,
+  so they aren't on the board.
+* **Draft model.** Two gradient-boosted stages. The first gives each player-season the chance he's drafted that
+  spring. The second, trained only on drafted players, predicts where he goes (log of 262 / pick, with the spread of
+  its out-of-fold errors). Together they give P(top 10), P(first round), P(top 100), and an expected pick. The board
+  orders players by P(drafted) × (262 / projected pick)², with long shots' projections pulled toward an average pick
+  because the second stage never saw players like them. In the backtest this ordering beat a hoop2vec-style
+  expected pick value on draft order and first-round hits.
+* **NFL model.** An NFL regular has a box-score line in at least 34 of his team's regular-season games over his
+  first four NFL seasons (from the NFL side of this site). Regularized logistic and Poisson models on the same
+  features, at a player's final college season, with a Platt correction from the backtest that only ever softens.
+  Top-10 picks became regulars 90 percent of the time, picks 11–32 85 percent, 33–100 64 percent, and later picks
+  31 percent.
+
+Backtest: drafts 2013–2026, each board built from the season before by models trained only on earlier drafts
+(2,279 drafted players). ESPN's pre-draft overall rank is the benchmark, never an input.
+
+| Test | Model | Baseline | ESPN board |
+|---|---|---|---|
+| Who gets drafted (AUC) | **0.968** | 0.881 | |
+| Who goes in the first round (AUC) | **0.984** | 0.934 | |
+| Draft order of drafted players (Spearman) | **0.49** | 0.26 | |
+| Same, on the 2,077 drafted players ESPN ranked | 0.46 | | **0.83** |
+| Board's top 32 who went in round 1 (per draft) | **9.8** | 2.5 | |
+| Board's top 32 who were drafted (per draft) | **22.4** | 8.1 | |
+
+The baseline is the same two stages as plain logistic and linear models on position, weight, class, a power-
+conference flag, and team strength. ESPN's board is built after the combine, pro days, and interviews, and it
+orders drafted players far better; the model sees box scores only, months earlier. The two boards agree at 0.57.
+The model orders receivers and running backs best (0.58), then quarterbacks (0.54), tight ends (0.47),
+linebackers (0.43), defensive linemen (0.41), and defensive backs (0.34). Recruiting grades and a post-combine
+version were tried and left out: recruiting added nothing on top of team and school, and ESPN's combine numbers
+stop after the 2023 draft.
+
+For the NFL model, the out-of-sample AUC for becoming a regular is 0.94 over all players (0.84 for the baseline).
+Among drafted players it's 0.65, against 0.77 for the draft slot itself: teams see tape, workouts, and medicals.
+
 ### College backtest
 
 Season-ahead, 2012–2025, every game between two Division I teams, same rules as the NFL backtest:
@@ -210,7 +260,8 @@ takes about a minute for the NFL and a few minutes for college. Requests identif
   commits and redeploys. At the end of each run, if games are still going, it starts its own next run, so one cron
   firing carries the updates through a whole slate. With no games near, a run takes a few seconds and installs
   nothing. Games that ended in the last 36 hours are re-fetched on every refresh, in case ESPN corrects a stat.
-* `.github/workflows/retrain.yml`: monthly retrain and backtest for each league, or on demand.
+* `.github/workflows/retrain.yml`: monthly retrain and backtest for each league, or on demand. The college job also
+  restores the NFL data cache, so the prospect models learn from up-to-date NFL careers.
 * `.github/workflows/pages.yml`: deploys `docs/` to GitHub Pages. The other workflows call it after they push.
 * `.github/workflows/tests.yml`: unit tests.
 
@@ -232,11 +283,13 @@ hike2vec/            python package
   model.py           linear model, matchup network, rating baselines, backtest, blend
   players.py         player EPA by role, season and career tables
   playoffs.py        NFL season simulation, seeding, tiebreakers, bracket
+  prospects.py       college: NFL draft board and NFL-regular model;  draft.py: drafts, bios, defense, recruits
   cfp.py             college: FBS season simulation, conference title games, CFP selection and bracket
   style.py           team tendencies, factor model, archetypes
   pipeline.py        end to end;  export.py: site JSON;  site.py, share.py, brand.py: page shells and images
   live.py            new-final check for the live workflow
 artifacts/<league>/  fitted models, backtest, style model and names
-history/<league>/    closing lines and pre-kickoff forecasts kept across runs
+history/<league>/    closing lines and pre-kickoff forecasts kept across runs; college also bios, drafts, defensive
+                     season stats and recruiting classes (one file per year), and NFL careers
 docs/                static site: index.html (choose a league), assets/ (shared app), nfl/, cfb/
 ```

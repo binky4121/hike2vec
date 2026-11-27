@@ -131,14 +131,15 @@ LEAGUES = {
 }
 PRO_LEAGUES = ("nfl",)
 COLLEGE_LEAGUES = ("cfb",)
-NAV = [("ratings", "Ratings"), ("players", "Players"), ("playoffs", "Playoffs"), ("matchup", "Matchup Lab"),
-       ("games", "Games"), ("styles", "Styles"), ("method", "Method")]
+NAV = [("ratings", "Ratings"), ("players", "Players"), ("prospects", "Prospects"), ("playoffs", "Playoffs"),
+       ("matchup", "Matchup Lab"), ("games", "Games"), ("styles", "Styles"), ("method", "Method")]
 AVG_TEAM = {"nfl": "an average NFL team", "cfb": "an average FBS team"}
 
 
 def nav(league: str) -> str:
     rename = {"playoffs": "CFP"} if league in COLLEGE_LEAGUES else {}
-    return "\n".join(f'        <a href="#/{k}" data-route="{k}">{rename.get(k, v)}</a>' for k, v in NAV)
+    skip = set() if league in COLLEGE_LEAGUES else {"prospects"}       # NFL draft prospects live on the college side
+    return "\n".join(f'        <a href="#/{k}" data-route="{k}">{rename.get(k, v)}</a>' for k, v in NAV if k not in skip)
 
 
 def switcher(league: str) -> str:
@@ -340,7 +341,9 @@ def write_crawl_files(summaries: dict):
         base = f"{SITE_URL}/{lg}/data"
         lines.append(f"- {L['name']}: [ratings]({base}/ratings.json) (every team: power, adjusted offense and defense, EPA per "
                      f"play, expected starting QB, SOS, playoff odds), [players]({base}/players.json), [games]({base}/games.json) "
-                     f"(forecasts and results), [playoffs]({base}/playoffs.json), [backtest]({base}/backtest.json)")
+                     f"(forecasts and results), [playoffs]({base}/playoffs.json), [backtest]({base}/backtest.json)"
+                     + (f", [NFL draft prospects]({base}/prospects.json) (projected board, draft-range and NFL-regular odds)"
+                        if lg in COLLEGE_LEAGUES else ""))
     lines += ["", "## Definitions", "",
               "- Power: points better than an average team on a neutral field (0 = average; an average NFL team, or an average "
               "FBS team in college), from a blend of a linear game model and a small neural network, averaged over a round "
