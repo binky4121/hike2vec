@@ -15,12 +15,12 @@ concurrency:
 jobs:
   refresh:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120      # a college run with an empty cache downloads every game since 2008 first
     strategy:
       fail-fast: false
       max-parallel: 1
       matrix:
-        league: [nfl]
+        league: [nfl, cfb]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

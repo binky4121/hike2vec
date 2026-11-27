@@ -1,0 +1,90 @@
+{
+ "offense": {
+  "dims": [
+   {
+    "name": "Efficiency",
+    "flip": false,
+    "hi": "completes passes, converts third downs, and hits big plays without taking many sacks",
+    "lo": "stalls: incompletions, sacks, and a lot of third-and-long"
+   },
+   {
+    "name": "Pass lean",
+    "flip": false,
+    "hi": "throws more than the down, distance, and score call for",
+    "lo": "runs more than the down, distance, and score call for"
+   },
+   {
+    "name": "Ground game",
+    "flip": false,
+    "hi": "runs successfully and stays ahead of the chains",
+    "lo": "can't count on the run to keep drives alive"
+   }
+  ],
+  "archetypes": [
+   {
+    "name": "Air it out",
+    "desc": "Throws more than expected and does it well, with few sacks. The run game doesn't carry much of the load."
+   },
+   {
+    "name": "Ground and pound",
+    "desc": "Gets more out of the run than the pass. Third downs and the passing game are where drives die."
+   },
+   {
+    "name": "Option",
+    "desc": "Runs far more than the situation calls for: the triple option and its cousins. The service academies live here."
+   },
+   {
+    "name": "Stuck in neutral",
+    "desc": "Has trouble moving the ball any way it tries. Few successful runs or passes, lots of third-and-long."
+   },
+   {
+    "name": "Firing on all cylinders",
+    "desc": "Moves the ball through the air and on the ground, converts third downs, and hits big plays."
+   }
+  ]
+ },
+ "defense": {
+  "dims": [
+   {
+    "name": "Stinginess",
+    "flip": true,
+    "hi": "opponents rarely complete passes or convert third downs, and the pass rush gets home",
+    "lo": "opponents move the ball through the air and convert on third down"
+   },
+   {
+    "name": "Run defense",
+    "flip": true,
+    "hi": "stops the run, so opponents throw more than usual",
+    "lo": "gets run on, so opponents keep running"
+   },
+   {
+    "name": "Takeaways",
+    "flip": false,
+    "hi": "forces fumbles and picks off passes",
+    "lo": "rarely takes the ball away"
+   }
+  ],
+  "archetypes": [
+   {
+    "name": "No-fly zone",
+    "desc": "Shuts down passing and third downs, but can be run on and doesn't take the ball away much."
+   },
+   {
+    "name": "Leaky",
+    "desc": "Opponents move the ball through the air and on the ground and convert their third downs."
+   },
+   {
+    "name": "Run stuffers",
+    "desc": "Stops the run, so opponents throw, and they throw well. Few takeaways."
+   },
+   {
+    "name": "Ballhawks",
+    "desc": "About average from play to play, but takes the ball away more than almost anyone."
+   },
+   {
+    "name": "Lockdown",
+    "desc": "Stops the pass and the run, gets off the field on third down, and forces its share of turnovers."
+   }
+  ]
+ }
+}

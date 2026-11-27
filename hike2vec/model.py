@@ -20,12 +20,12 @@ import numpy as np
 import pandas as pd
 from scipy.stats import norm
 
-from .config import ARTIFACTS, FIRST_TEST_SEASON, FIRST_TRAIN_SEASON
+from .config import ARTIFACTS, COLLEGE, FIRST_TEST_SEASON, FIRST_TRAIN_SEASON
 
 NET_FEATS = ["pts_o", "pts_d", "epa_o", "epa_d", "p_pts_o", "p_pts_d", "p_epa_o", "p_epa_d", "gp", "elo",
              "kal", "qb_val", "qb_delta", "rest", "travel"]
 N_SEEDS = 5
-DEFAULT_SIGMA = 13.5
+DEFAULT_SIGMA = 16.5 if COLLEGE else 13.5
 
 
 # ------------------------------------------------------------------ design matrices
@@ -160,7 +160,7 @@ def log_loss(y, p) -> np.ndarray:
 
 def fit_sigma(pred, margin) -> float:
     y = outcome(margin)
-    grid = np.arange(10.0, 17.01, 0.1)
+    grid = np.arange(10.0, 24.01, 0.1)
     ll = [log_loss(y, prob(pred, s)).mean() for s in grid]
     return float(grid[int(np.argmin(ll))])
 

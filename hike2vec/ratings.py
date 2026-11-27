@@ -7,22 +7,36 @@
   between seasons), on the points scale (25 Elo points = 1 point).
 * Dynamic (Kalman) rating: one number per team that drifts a little each week and a lot between seasons,
   updated by every margin.
+
+College football spreads much wider than the NFL, so its Elo and Kalman settings differ, and each team starts from
+and regresses toward the average of its level (FCS teams start about 25 points below an average FBS team).
 """
 from __future__ import annotations
 
 import numpy as np
 import pandas as pd
 
-from .config import regular_weeks
+from .config import COLLEGE, regular_weeks
 from .epa import offense_plays
 
 POST_WK = {"Wild Card": 1, "Divisional": 2, "Conference": 3, "Super Bowl": 4}
 STATS = ["pts", "epa", "pass", "rush", "sr"]
 
 
+def _college_post(dates: pd.Series) -> np.ndarray:
+    """College postseason weeks by date: bowls before Christmas and the CFP first round 1, around New Year 2,
+    the semifinals 3, the title game 4."""
+    d = pd.to_datetime(dates, utc=True, errors="coerce")
+    md = d.dt.month * 100 + d.dt.day
+    return np.select([(md >= 1200) & (md < 1224), md >= 1224, md < 106, md < 115], [1, 2, 2, 3], 4)
+
+
 def week_index(games: pd.DataFrame) -> pd.Series:
     rw = games["season"].map(regular_weeks)
-    post = games["round"].map(POST_WK).fillna(0)
+    if COLLEGE:
+        post = pd.Series(_college_post(games["date"]), index=games.index)
+    else:
+        post = games["round"].map(POST_WK).fillna(0)
     return np.where(games["stype"] == 3, rw + post, games["week"]).astype(int)
 
 
@@ -113,11 +127,17 @@ def snapshots(tg: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
 
 
 # ------------------------------------------------------------------ Elo
-ELO_K, ELO_HFA, ELO_REVERT = 20.0, 48.0, 1 / 3
+ELO_K, ELO_HFA, ELO_REVERT = (25.0, 62.0, 0.3) if COLLEGE else (20.0, 48.0, 1 / 3)
 
 
-def elo(games: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
-    """Pre-game Elo for both teams of every finished game, and the current ratings."""
+def _base(prior: dict | None, t: str) -> float:
+    """A team's level average in Elo points (1505 = an average FBS or NFL team)."""
+    return 1505.0 + 25.0 * (prior or {}).get(t, 0.0)
+
+
+def elo(games: pd.DataFrame, prior: dict | None = None) -> tuple[pd.DataFrame, dict]:
+    """Pre-game Elo for both teams of every finished game, and the current ratings. ``prior``: team -> its level's
+    average in points (college: 0 for FBS, negative for FCS)."""
     g = games[games["home_pts"].notna()].sort_values("date")
     R: dict[str, float] = {}
     last_season = None
@@ -125,9 +145,9 @@ def elo(games: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     for r in g.itertuples():
         if r.season != last_season:
             for t in R:
-                R[t] = 1505 + (R[t] - 1505) * (1 - ELO_REVERT)
+                R[t] = _base(prior, t) + (R[t] - _base(prior, t)) * (1 - ELO_REVERT)
             last_season = r.season
-        h, a = R.get(r.home_id, 1505.0), R.get(r.away_id, 1505.0)
+        h, a = R.get(r.home_id, _base(prior, r.home_id)), R.get(r.away_id, _base(prior, r.away_id))
         pre.append((r.event_id, h, a))
         hfa = 0 if r.neutral else ELO_HFA
         diff = h + hfa - a
@@ -141,15 +161,16 @@ def elo(games: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     return pd.DataFrame(pre, columns=["event_id", "elo_h", "elo_a"]), R
 
 
-def elo_now(R: dict, season_rolled: bool) -> dict:
-    return {t: (1505 + (v - 1505) * (1 - ELO_REVERT)) if season_rolled else v for t, v in R.items()}
+def elo_now(R: dict, season_rolled: bool, prior: dict | None = None) -> dict:
+    return {t: (_base(prior, t) + (v - _base(prior, t)) * (1 - ELO_REVERT)) if season_rolled else v for t, v in R.items()}
 
 
 # ------------------------------------------------------------------ Kalman
-KAL = {"obs_sd": 13.0, "week_sd": 0.9, "carry": 0.65, "season_sd": 3.0, "hfa": 2.0, "init_sd": 5.0}
+KAL = ({"obs_sd": 15.5, "week_sd": 1.2, "carry": 0.7, "season_sd": 6.0, "hfa": 2.5, "init_sd": 10.0} if COLLEGE else
+       {"obs_sd": 13.0, "week_sd": 0.9, "carry": 0.65, "season_sd": 3.0, "hfa": 2.0, "init_sd": 5.0})
 
 
-def kalman(games: pd.DataFrame, P: dict = KAL) -> tuple[pd.DataFrame, dict]:
+def kalman(games: pd.DataFrame, P: dict = KAL, prior: dict | None = None) -> tuple[pd.DataFrame, dict]:
     g = games[games["home_pts"].notna()].sort_values("date")
     M: dict[str, float] = {}
     V: dict[str, float] = {}
@@ -158,10 +179,11 @@ def kalman(games: pd.DataFrame, P: dict = KAL) -> tuple[pd.DataFrame, dict]:
     wk = week_index(g)
     for (r, w) in zip(g.itertuples(), wk):
         for t in (r.home_id, r.away_id):
+            mu = (prior or {}).get(t, 0.0)
             if t not in M:
-                M[t], V[t] = 0.0, P["init_sd"] ** 2
+                M[t], V[t] = mu, P["init_sd"] ** 2
             elif last[t][0] != r.season:
-                M[t] *= P["carry"]
+                M[t] = mu + (M[t] - mu) * P["carry"]
                 V[t] = V[t] * P["carry"] ** 2 + P["season_sd"] ** 2
             else:
                 V[t] += P["week_sd"] ** 2 * max(1, w - last[t][1])
@@ -175,4 +197,5 @@ def kalman(games: pd.DataFrame, P: dict = KAL) -> tuple[pd.DataFrame, dict]:
         M[a] -= V[a] / s2 * e
         V[h] -= V[h] ** 2 / s2
         V[a] -= V[a] ** 2 / s2
-    return pd.DataFrame(pre, columns=["event_id", "kal_h", "kal_a", "kal_sd_h", "kal_sd_a"]), {"M": M, "V": V, "last": last}
+    return pd.DataFrame(pre, columns=["event_id", "kal_h", "kal_a", "kal_sd_h", "kal_sd_a"]), {"M": M, "V": V, "last": last,
+                                                                                         "prior": dict(prior or {})}

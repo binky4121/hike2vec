@@ -14,7 +14,7 @@ import pickle
 import numpy as np
 import pandas as pd
 
-from .config import ARTIFACTS
+from .config import ARTIFACTS, COLLEGE
 
 EP_PATH = ARTIFACTS / "ep_model.pkl"
 SCRIM = ("pass", "rush")
@@ -102,6 +102,8 @@ def add_epa(p: pd.DataFrame, model) -> pd.DataFrame:
     """EP before and after every play with a valid down, EPA, and success (EPA > 0)."""
     p = p.copy()
     ok = (p["down"].between(1, 4) & p["yl100"].between(1, 99) & p["off"].notna() & (p["kind"] != "other")).to_numpy()
+    if COLLEGE:   # college overtime is untimed possessions from the 25, a different game from the one EP describes
+        ok = ok & (p["q"].fillna(1) <= 4).to_numpy()
     ep0 = np.full(len(p), np.nan)
     ep0[ok] = model.predict(_X(p.loc[ok, "down"], p.loc[ok, "togo"].clip(lower=1), p.loc[ok, "yl100"], p.loc[ok, "hsec"]))
     # state after the play = the start of the next play with a down in the same half (ESPN's own "end" state is

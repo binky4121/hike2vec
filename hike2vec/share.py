@@ -22,7 +22,8 @@ W, H = 1200, 630
 FONTS = Path(__file__).resolve().parent / "fonts"
 C = {"bg": "#f6f6f4", "surface": "#fcfcfb", "line": "#e3e2de", "text": "#111111", "text2": "#52514e",
      "text3": "#8e8d86", "accent": "#2a78d6", "ball": "#9c4f26"}
-NAMES = {"nfl": "NFL"}
+NAMES = {"nfl": "NFL", "cfb": "College football"}
+TITLE = {"nfl": "Super Bowl", "cfb": "national title"}
 
 
 def _load(league: str, name: str):
@@ -47,7 +48,9 @@ def summary(league: str) -> dict:
     r = _load(league, "ratings.json")
     out = {"league": league, "top": [], "headline": None, "updated": None, "stamp": None}
     base = ("NFL power ratings, game forecasts, quarterback and player values, team styles, and playoff odds, "
-            "updated as games finish.")
+            "updated as games finish." if league == "nfl" else
+            "College football power ratings for every FBS and FCS team, game forecasts, quarterback and player values, "
+            "team styles, and College Football Playoff odds, updated as games finish.")
     if not r or not r.get("teams"):
         out["desc"] = base
         return out
@@ -60,10 +63,11 @@ def summary(league: str) -> dict:
                   for t in sorted(r["teams"], key=lambda t: t["rank"])[:5]]
     no1 = out["top"][0]["team"]
     fav = max(r["teams"], key=lambda t: t.get("p_champ") or 0)
+    ttl = TITLE.get(league, "title")
     if fav.get("p_champ"):
-        out["headline"] = f"Super Bowl favorite: {fav['team']}, {_pct(fav['p_champ'])}"
-        fact = (f"No. 1 today and the Super Bowl favorite: {no1} ({_pct(fav['p_champ'])})." if fav["team"] == no1
-                else f"No. 1 today: {no1}. Super Bowl favorite: {fav['team']} ({_pct(fav['p_champ'])}).")
+        out["headline"] = f"{ttl[0].upper() + ttl[1:]} favorite: {fav['team']}, {_pct(fav['p_champ'])}"
+        fact = (f"No. 1 today and the {ttl} favorite: {no1} ({_pct(fav['p_champ'])})." if fav["team"] == no1
+                else f"No. 1 today: {no1}. {ttl[0].upper() + ttl[1:]} favorite: {fav['team']} ({_pct(fav['p_champ'])}).")
     else:
         out["headline"] = f"No. 1 today: {no1}"
         fact = f"No. 1 today: {no1}."
@@ -127,7 +131,8 @@ def build() -> dict:
             sub = " · ".join(x for x in (s.get("label"), s.get("updated")) if x)
             _card(s, f"{NAMES[lg]} power ratings", sub or "Ratings and forecasts", SITE_ROOT / lg / "share.png")
         first = S[next(iter(LEAGUES))]
-        _card(first, "Football ratings and forecasts", "NFL power ratings, forecasts and playoff odds", SITE_ROOT / "share.png")
+        _card(first, "Football ratings and forecasts", "NFL and college football ratings, forecasts, and playoff odds",
+              SITE_ROOT / "share.png")
     except Exception as e:  # images are optional
         print(f"  share images: {e}")
     return S

@@ -7,8 +7,8 @@ import json
 import numpy as np
 import pandas as pd
 
-from . import espn, model, players, playoffs, style
-from .config import ARTIFACTS, HIST, LEAGUE, SITE_DATA, regular_weeks
+from . import cfp, espn, model, players, playoffs, style
+from .config import ARTIFACTS, COLLEGE, ESPN_SLUG, HIST, SITE_DATA, regular_weeks
 from .features import CUR
 from .pipeline import (FORECASTS, blend_predict, log, margin_matrices, pair_table, slug, team_meta,
                        team_states)
@@ -18,6 +18,8 @@ ROUND_LABEL = {1: "Wild Card", 2: "Divisional", 3: "Conference", 4: "Super Bowl"
 
 def week_label(season: int, wk: int) -> str:
     rw = regular_weeks(season)
+    if COLLEGE:
+        return f"Week {wk}" if wk <= rw else "Bowls and playoff" if wk <= rw + 4 else "Offseason"
     return f"Week {wk}" if wk <= rw else ROUND_LABEL.get(wk - rw, "Offseason")
 
 
@@ -74,15 +76,20 @@ def publish(st: dict):
     S, G, up, T, M, meta, sigma = st["S_now"], st["G"], st["up"], st["T"], st["M"], st["meta"], st["sigma"]
     now = dt.datetime.now(dt.timezone.utc)
     TM = team_meta(G, st["events"])
-    key = {t: TM[t]["team"] for t in TM}             # ESPN id -> nickname (the site's team key)
+    TEAMS = [t for t in st["teams"] if t in TM]
+    key = {t: TM[t]["team"] for t in TEAMS}          # ESPN id -> nickname (NFL) or school (college): the site's key
     wk_now = st["wk_now"]
+    # Power is measured against an average NFL team, or an average FBS team in college
+    REF = [t for t in TEAMS if TM[t].get("conf") == "FBS"] if COLLEGE else TEAMS
+    ref_i = np.array([TEAMS.index(t) for t in REF])
 
     # ---------------------------------------------------------------- current power
-    states = team_states(st["snap_now"], st["finals"], S, st["elo_now"], st["kal"], st["starters"], wk_now)
-    MM = margin_matrices(M, meta, states, S, min(wk_now, regular_weeks(S)))
-    power = MM["reg_neutral"].sum(1) / (len(playoffs.TEAMS) - 1)
-    P = dict(zip(playoffs.TEAMS, power))
-    hfa = float(np.mean(MM["reg_home"] - MM["reg_neutral"]))
+    states = team_states(st["snap_now"], st["finals"], S, st["elo_now"], st["kal"], st["starters"], wk_now, TEAMS)
+    MM = margin_matrices(M, meta, states, S, min(wk_now, regular_weeks(S)), TEAMS)
+    is_ref = np.isin(np.arange(len(TEAMS)), ref_i)
+    power = (MM["reg_neutral"][:, ref_i].sum(1)) / (len(REF) - is_ref)
+    P = dict(zip(TEAMS, power))
+    hfa = float(np.mean(MM["reg_home"][np.ix_(ref_i, ref_i)] - MM["reg_neutral"][np.ix_(ref_i, ref_i)]))
 
     # power at the start of every week this season (each team's pre-game inputs that week)
     cur = T[(T["season"] == S)].sort_values("date")
@@ -98,16 +105,16 @@ def publish(st: dict):
             for r in g.itertuples():
                 t = getattr(r, f"{side}_team")
                 last_state[t] = {c: getattr(r, f"{side}_{c}") for c in feat_cols}
-        if len(last_state) < 32:
+        if not all(t in last_state for t in TEAMS):
             continue
         stw = pd.DataFrame([{"team": t, **v, "rest": 7.0, "travel": 0.0} for t, v in last_state.items()])
-        pairs = [(a, b) for a in playoffs.TEAMS for b in playoffs.TEAMS if a != b]
+        pairs = [(a, b) for a in TEAMS for b in REF if a != b]
         tt = pair_table(stw, pairs, 0.0, 0, wk)
         m = blend_predict(M, meta, tt)
         pw = pd.Series(m).groupby([a for a, _ in pairs]).mean()
         for t, v in pw.items():
             hist_rows.append({"wk": int(wk), "team": t, "power": float(v)})
-    for t in playoffs.TEAMS:
+    for t in TEAMS:
         hist_rows.append({"wk": int(wk_now) if wk_now <= regular_weeks(S) + 4 else regular_weeks(S) + 5, "team": t, "power": float(P[t]), "now": True})
     PH = pd.DataFrame(hist_rows).drop_duplicates(["wk", "team"], keep="last")
 
@@ -154,6 +161,9 @@ def publish(st: dict):
              "pts_away": _r(pa, 1), "line": _r(r.home_line, 1), "total_line": _r(r.total_line, 1),
              "qb_home": full.get(r.a_qb_id) or names.get(r.a_qb_id), "qb_away": full.get(r.b_qb_id) or names.get(r.b_qb_id),
              "qb_home_delta": _r(r.a_qb_delta, 3), "qb_away_delta": _r(r.b_qb_delta, 3)}
+        note = getattr(r, "note", None)
+        if COLLEGE and isinstance(note, str) and note:
+            d["note"] = note
         if r.line_provider if hasattr(r, "line_provider") else False:
             d["book"] = r.line_provider
         if done:
@@ -182,28 +192,33 @@ def publish(st: dict):
                          "upcoming": upcoming, "results": results, "summary": summ})
 
     # ---------------------------------------------------------------- playoffs
-    reg = G[(G["season"] == S) & (G["stype"] == 2)]
-    rem = up[(up["season"] == S) & (up["stype"] == 2)]
-    done_reg = reg.assign(margin=reg["home_pts"] - reg["away_pts"])
+    I = {t: i for i, t in enumerate(TEAMS)}
     MH, MN = MM["reg_home"], MM["reg_neutral"]
     PH_, PN_ = MM["post_home"], MM["post_neutral"]
-    I = playoffs.IDX
 
     def margin_fn(h, a, neutral, playoff):
         if playoff:
             return (PN_ if neutral else PH_)[I[h], I[a]]
         return (MN if neutral else MH)[I[h], I[a]]
-    tau = {t: float(np.clip(0.8 * s, 1.5, 4.5)) for t, s in zip(states["team"], states["kal_sd"])}
-    official, played_post = None, {}
-    if not len(rem) and len(reg):
-        official = _official_seeds(S)
-        post = G[(G["season"] == S) & (G["stype"] == 3)]
-        for r in post.itertuples():
-            if r.home_id in I and r.away_id in I:
-                played_post[frozenset((I[r.home_id], I[r.away_id]))] = I[r.home_id] if r.home_pts > r.away_pts else I[r.away_id]
     n_sims = 10000 if st.get("mode") != "fast" else 2000
-    sim = playoffs.simulate(done_reg, rem, margin_fn, sigma, tau, S, n_sims=n_sims, official_seeds=official,
-                            played_post=played_post)
+    if COLLEGE:
+        sim, ranks = _cfp(st, TEAMS, TM, P, states, margin_fn, sigma, n_sims)
+    else:
+        ranks = {}
+        reg = G[(G["season"] == S) & (G["stype"] == 2)]
+        rem = up[(up["season"] == S) & (up["stype"] == 2)]
+        done_reg = reg.assign(margin=reg["home_pts"] - reg["away_pts"])
+        tau = {t: float(np.clip(0.8 * s, 1.5, 4.5)) for t, s in zip(states["team"], states["kal_sd"])}
+        official, played_post = None, {}
+        if not len(rem) and len(reg):
+            official = _official_seeds(S)
+            post = G[(G["season"] == S) & (G["stype"] == 3)]
+            for r in post.itertuples():
+                if r.home_id in I and r.away_id in I:
+                    played_post[frozenset((I[r.home_id], I[r.away_id]))] = I[r.home_id] if r.home_pts > r.away_pts else I[r.away_id]
+        sim = playoffs.simulate(done_reg, rem, margin_fn, sigma, tau, S, n_sims=n_sims, official_seeds=official,
+                                played_post=played_post)
+        sim["official"] = official
     sim_by = {t["id"]: t for t in sim["teams"]}
 
     # ---------------------------------------------------------------- styles
@@ -212,7 +227,7 @@ def publish(st: dict):
     # ---------------------------------------------------------------- ratings table
     games_cur = G[G["season"] == S]
     sos = {}
-    for t in playoffs.TEAMS:
+    for t in TEAMS:
         g = games_cur[(games_cur["home_id"] == t) | (games_cur["away_id"] == t)]
         opp = np.where(g["home_id"] == t, g["away_id"], g["home_id"])
         sos[t] = float(np.mean([P[o] for o in opp])) if len(opp) else None
@@ -229,7 +244,7 @@ def publish(st: dict):
         pri = fi.loc[t, c] if t in fi.index else 0.0
         return float(cur_v + (1 - g) * 0.6 * pri)
     rows = []
-    order = sorted(playoffs.TEAMS, key=lambda t: -P[t])
+    order = sorted(TEAMS, key=lambda t: -P[t])
     for rank, t in enumerate(order, 1):
         m = TM.get(t, {"team": t})
         w, l, ti = _record(G[G["season"] == S], t)
@@ -248,12 +263,15 @@ def publish(st: dict):
                      "sos": _r(sos[t], 2),
                      "qb": full.get(stq.get("qb_id")) or stq.get("qb_name"), "qb_id": stq.get("qb_id"),
                      "qb_val": _r(stq.get("qb_val"), 3), "qb_delta": _r(stq.get("qb_delta"), 3),
-                     "qb_pts": _r(_qb_points(M, meta, states, t, stq), 2),
+                     "qb_pts": _r(_qb_points(M, meta, states, t, stq, REF), 2),
                      "qb_changed": stq.get("changed"), "qb_usual": full.get(stq.get("usual_id")) or stq.get("usual_name"),
                      "qb_usual_status": stq.get("usual_status"),
                      "off_arch": so.get("offense_arch"), "def_arch": so.get("defense_arch"),
                      "proj_w": _r(sm.get("proj_w"), 1), "p_playoffs": _r(sm.get("p_playoffs"), 4), "p_div": _r(sm.get("p_div"), 4),
-                     "p_bye": _r(sm.get("p_bye"), 4), "p_sb": _r(sm.get("p_r_sb"), 4), "p_champ": _r(sm.get("p_champ"), 4)})
+                     "p_bye": _r(sm.get("p_bye"), 4), "p_sb": _r(sm.get("p_r_sb", sm.get("p_final")), 4),
+                     "p_champ": _r(sm.get("p_champ"), 4), **({"p_playoffs": _r(sm.get("p_cfp"), 4), "p_div": _r(sm.get("p_conf"), 4),
+                                                              "rank_cfp": ranks.get("cfp", {}).get(t), "rank_ap": ranks.get("ap", {}).get(t)}
+                                                            if COLLEGE else {})})
     updated = now.strftime("%Y-%m-%d %H:%M UTC")
     write("ratings.json", {"updated": updated, "season": S, "wk_now": wk_now, "label": week_label(S, wk_now),
                            "hfa": _r(hfa, 2), "mu": _r(mu, 2), "teams": rows})
@@ -261,15 +279,27 @@ def publish(st: dict):
                                                        for t, d in PH.groupby("team")}})
 
     # ---------------------------------------------------------------- playoffs.json
-    pteams = []
-    for t in sim["teams"]:
-        w, l, ti = _record(G[G["season"] == S], t["id"])
-        pteams.append({**{k: (_r(v, 4) if isinstance(v, float) else v) for k, v in t.items() if k not in ("id",)},
-                       "team": key[t["id"]], "w": w, "l": l, "t": ti, "power": _r(P[t["id"]], 2)})
-    write("playoffs.json", {"season": S, "n_sims": sim["n_sims"], "n_seeds": sim["n_seeds"], "official": bool(official),
-                            "today": {c: [key[t] for t in lst] for c, lst in (official or sim["standings_seeds"]).items()},
-                            "divisions": {d: [key[t] for t in ts] for d, ts in playoffs.DIVISIONS.items()},
-                            "teams": pteams, "post": _post_games(G, up, S, key)})
+    if COLLEGE:
+        pteams = []
+        for t in sim["teams"]:
+            w, l, ti = _record(G[G["season"] == S], t["id"])
+            pteams.append({**{k: (_r(v, 4) if isinstance(v, float) else v) for k, v in t.items() if k not in ("id",)},
+                           "team": key[t["id"]], "w": w, "l": l, "t": ti, "power": _r(P[t["id"]], 2),
+                           "rank_cfp": ranks.get("cfp", {}).get(t["id"]), "rank_ap": ranks.get("ap", {}).get(t["id"])})
+        write("playoffs.json", {"season": S, "format": "cfp", "n_sims": sim["n_sims"], "n_seeds": 12, "official": bool(sim.get("official")),
+                                "loss_pts": sim["loss_pts"], "ranking": ranks.get("title"),
+                                "today": [key[t] for t in sim["today"]], "leaders": {c: key[t] for c, t in sim["leaders"].items()},
+                                "teams": pteams, "post": _post_games(G, up, S, key)})
+    else:
+        pteams = []
+        for t in sim["teams"]:
+            w, l, ti = _record(G[G["season"] == S], t["id"])
+            pteams.append({**{k: (_r(v, 4) if isinstance(v, float) else v) for k, v in t.items() if k not in ("id",)},
+                           "team": key[t["id"]], "w": w, "l": l, "t": ti, "power": _r(P[t["id"]], 2)})
+        write("playoffs.json", {"season": S, "n_sims": sim["n_sims"], "n_seeds": sim["n_seeds"], "official": bool(sim["official"]),
+                                "today": {c: [key[t] for t in lst] for c, lst in (sim["official"] or sim["standings_seeds"]).items()},
+                                "divisions": {d: [key[t] for t in ts] for d, ts in playoffs.DIVISIONS.items()},
+                                "teams": pteams, "post": _post_games(G, up, S, key)})
 
     # ---------------------------------------------------------------- players
     pl = _players(st, key, TM)
@@ -279,13 +309,13 @@ def publish(st: dict):
     lin = M["linear"]
     write("model.json", {"lin": {"names": model.LIN_NAMES, "coef": [round(float(c), 6) for c in lin.coef]},
                          "net": M["net"].export(), "net_feats": model.NET_FEATS, "w_net": meta["w_net"], "sigma": sigma,
-                         "g_div": 12.0, "wk_now": min(wk_now, regular_weeks(S)), "post_wk": regular_weeks(S) + 2,
+                         "g_div": 12.0, "wk_now": min(wk_now, regular_weeks(S)), "post_wk": regular_weeks(S) + (1 if COLLEGE else 2),
                          "sb_wk": regular_weeks(S) + 4,
                          "total": {"coef": M["total"].m.coef_.round(6).tolist(), "b": float(M["total"].m.intercept_)},
                          "lg_total": float(T[T["season"] == S]["lg_total"].iloc[0]) if (T["season"] == S).any() else 44.0})
-    vec = {key[r["team"]]: {k: _r(v, 5) for k, v in r.items() if k != "team"} for r in states.to_dict("records")}
+    vec = {key[r["team"]]: {k: _r(v, 5) for k, v in r.items() if k != "team"} for r in states.to_dict("records") if r["team"] in key}
     from . import geo
-    write("vectors.json", {"teams": vec, "loc": {key[t]: geo.home_loc(t, S) for t in playoffs.TEAMS}})
+    write("vectors.json", {"teams": vec, "loc": {key[t]: geo.home_loc(t, S) for t in TEAMS}})
     # ---------------------------------------------------------------- backtest, meta
     bt = json.loads((ARTIFACTS / "backtest.json").read_text())
     abl = ARTIFACTS / "ablation.json"
@@ -314,7 +344,7 @@ def _full_names(st) -> dict:
     return box.drop_duplicates("athlete_id", keep="last").set_index("athlete_id")["name"].to_dict()
 
 
-def _qb_points(M, meta, states, team, stq) -> float:
+def _qb_points(M, meta, states, team, stq, ref) -> float:
     """What the expected starter is worth vs the team's recent starters, in points against an average opponent."""
     if not stq or abs(stq.get("qb_delta", 0)) < 1e-9:
         return 0.0
@@ -322,7 +352,7 @@ def _qb_points(M, meta, states, team, stq) -> float:
     alt = s.copy()
     alt.loc[alt["team"] == team, "qb_delta"] = 0.0
     alt.loc[alt["team"] == team, "qb_val"] = stq.get("qb_base", stq.get("qb_val"))
-    opp = [t for t in playoffs.TEAMS if t != team]
+    opp = [t for t in ref if t != team]
     pairs = [(team, o) for o in opp]
     a = blend_predict(M, meta, pair_table(s, pairs, 0.0, 0, 10)).mean()
     b = blend_predict(M, meta, pair_table(alt, pairs, 0.0, 0, 10)).mean()
@@ -351,13 +381,98 @@ def _official_seeds(season: int):
 
 
 def _post_games(G, up, S, key):
+    """Postseason games this season (college: the CFP only; bowls are on the Games page)."""
     out = []
     for df, done in ((G, True), (up, False)):
         p = df[(df["season"] == S) & (df["stype"] == 3)]
-        for r in p.itertuples():
+        if COLLEGE:
+            p = p[p["round"].astype(str).str.startswith("CFP")]
+        for r in p.sort_values("date").itertuples():
             out.append({"round": r.round, "home": key.get(r.home_id), "away": key.get(r.away_id), "date": r.date,
-                        "home_pts": int(r.home_pts) if done else None, "away_pts": int(r.away_pts) if done else None})
+                        "home_pts": int(r.home_pts) if done else None, "away_pts": int(r.away_pts) if done else None,
+                        **({"note": r.note} if COLLEGE and isinstance(getattr(r, "note", None), str) else {})})
     return out
+
+
+def _rankings(S: int, refresh: bool) -> dict:
+    """ESPN's current CFP committee and AP top 25 (team id -> rank), when they are for this season."""
+    from .http import cached_json
+    try:
+        d = cached_json(f"https://site.api.espn.com/apis/site/v2/sports/football/{ESPN_SLUG}/rankings",
+                        espn.RAW / "rankings.json.gz", refresh=refresh)
+    except Exception as e:
+        print(f"  rankings: {e}")
+        return {}
+    out = {}
+    for r in d.get("rankings", []):
+        typ = {"cfp": "cfp", "ap": "ap"}.get(r.get("type"))
+        yr = (r.get("season") or {}).get("year")
+        if not typ or (yr and int(yr) != S) or (not yr and str(S) not in str(r.get("headline", ""))):
+            continue
+        out[typ] = {str(x["team"]["id"]): int(x["current"]) for x in r.get("ranks", []) if x.get("team")}
+        if typ == "cfp":
+            out["title"] = r.get("shortHeadline") or r.get("headline")
+    return out
+
+
+def _cfp(st, TEAMS, TM, P, states, margin_fn, sigma, n_sims):
+    """College Football Playoff odds (cfp.py) from this season's games, title-game slots and the committee ranking."""
+    S, G, up = st["S_now"], st["G"], st["up"]
+    fbs = [t for t in TEAMS if TM[t].get("conf") == "FBS"]
+    conf = {t: TM[t].get("div") for t in TEAMS}
+    confs = sorted({conf[t] for t in fbs if conf[t] and conf[t] != "Independent"})
+    fcs_po = lambda df: df["note"].astype(str).str.contains("FCS Championship", na=False)  # noqa: E731
+
+    def ccg_of(df):
+        c = [cfp.ccg_conf(n, confs) if isinstance(n, str) else None for n in df["note"]]
+        ok = [cc is not None and conf.get(h) == cc and conf.get(a) == cc for cc, h, a in zip(c, df["home_id"], df["away_id"])]
+        return pd.Series(c, index=df.index), pd.Series(ok, index=df.index)
+    reg = G[(G["season"] == S) & (G["stype"] == 2)]
+    reg = reg[~fcs_po(reg)]
+    rc, rok = ccg_of(reg)
+    ccgs: dict[str, dict] = {}
+    for r, c in zip(reg[rok].itertuples(), rc[rok]):
+        ccgs[c] = {"winner": r.home_id if r.home_pts > r.away_pts else r.away_id, "teams": [r.home_id, r.away_id]}
+    done = reg[~rok].assign(margin=lambda d: d["home_pts"] - d["away_pts"])
+    rem = up[(up["season"] == S) & (up["stype"] == 2)]
+    rem = rem[~fcs_po(rem)]
+    uc, uok = ccg_of(rem)
+    rem = rem[~uok]
+    # title-game slots from the schedule, TBD ones included
+    for e in st["events"].get(S, []):
+        c = cfp.ccg_conf(e.get("note"), confs) if e.get("stype") == 2 else None
+        if not c or e.get("completed") or c in ccgs:
+            continue
+        tms = [t for t in (e["home_id"], e["away_id"]) if t in TM and conf.get(t) == c]
+        ccgs[c] = {"teams": tms, "neutral": bool(e.get("neutral")),
+                   "host": e["home_id"] if not e.get("neutral") and e["home_id"] in tms else None}
+    # conferences that played a title game last season are assumed to play one this season until ESPN lists it
+    prev = G[(G["season"] == S - 1) & (G["stype"] == 2)]
+    for n in prev["note"].dropna():
+        c = cfp.ccg_conf(n, confs)
+        if c and c not in ccgs:
+            ccgs[c] = {"teams": [], "neutral": True}
+    ranks = _rankings(S, refresh=st.get("mode") != "publish")
+    ranking = [t for t, _ in sorted(ranks.get("cfp", {}).items(), key=lambda x: x[1])]
+    losses = {}
+    for t in fbs:
+        g = G[(G["season"] == S) & ((G["home_id"] == t) | (G["away_id"] == t))]
+        m = np.where(g["home_id"] == t, g["home_pts"] - g["away_pts"], g["away_pts"] - g["home_pts"])
+        losses[t] = float((m < 0).sum())
+    loss_pts = cfp.fit_loss_pts({t: P[t] for t in fbs}, losses, ranking)
+    idx = {t: i for i, t in enumerate(TEAMS)}
+    post = pd.concat([G[(G["season"] == S) & (G["stype"] == 3)], up[(up["season"] == S) & (up["stype"] == 3)]], ignore_index=True)
+    official = cfp.official_bracket(post, ranking, idx) if len(post) else None
+    played = {}
+    for r in G[(G["season"] == S) & (G["stype"] == 3) & G["round"].astype(str).str.startswith("CFP")].itertuples():
+        if r.home_id in idx and r.away_id in idx:
+            played[frozenset((idx[r.home_id], idx[r.away_id]))] = idx[r.home_id] if r.home_pts > r.away_pts else idx[r.away_id]
+    tau = {t: float(np.clip(0.8 * s, 2.0, 7.0)) for t, s in zip(states["team"], states["kal_sd"])}
+    sim = cfp.simulate(TEAMS, fbs, conf, done, rem, ccgs, margin_fn, sigma, tau, P, loss_pts, n_sims=n_sims,
+                       official=official, played_post=played)
+    sim["official"] = official
+    log(f"  CFP odds: {len(rem)} games left, title games {sorted(ccgs)}, {loss_pts:g} points per loss")
+    return sim, ranks
 
 
 def _styles(st, key) -> dict:
@@ -408,10 +523,14 @@ POS_GROUP = {"QB": "QB", "RB": "RB", "FB": "RB", "WR": "WR", "TE": "TE", "K": "K
 def _players(st, key, TM) -> pd.DataFrame:
     from .parse import load
     S = st["S_now"]
-    box = load("players", range(2008, S + 1))
+    from .config import FIRST_SEASON
+    box = load("players", range(FIRST_SEASON, S + 1))
+    if COLLEGE:
+        box = box[box["team_id"].isin(set(st["G"]["home_id"]) | set(st["G"]["away_id"]))]
     rep = players.role_epa(st["P"])
     tab = players.season_table(box, rep, S)
-    rost = pd.DataFrame(espn.rosters(playoffs.TEAMS))
+    TEAMS = list(key)
+    rost = pd.DataFrame(espn.rosters(TEAMS))
     info = rost.drop_duplicates("id").set_index("id") if len(rost) else pd.DataFrame()
     tab["pos"] = tab["athlete_id"].map(info["pos"]) if len(info) else None
     tab["on_roster"] = tab["athlete_id"].isin(info.index) if len(info) else False
@@ -424,6 +543,9 @@ def _players(st, key, TM) -> pd.DataFrame:
     for r in tab.itertuples():
         if r.team is None or (pd.isna(r.db_n) and pd.isna(r.tackles)):
             continue
+        if COLLEGE and not (r.db_n > 0 or r.rush_n > 0 or r.tgt_n > 0 or (r.tackles or 0) >= 5 or (r.sacks or 0) > 0
+                            or (r.ints or 0) > 0 or (r.fga or 0) > 0 or (r.punts or 0) > 0):
+            continue    # thousands of college players with a tackle or two
         d = {"id": r.athlete_id, "name": r.name, "team": r.team, "pos": r.pos, "g": int(r.g)}
         for c in ("pass_cmp", "pass_att", "pass_yds", "pass_td", "pass_int", "sacked", "rush_att", "rush_yds", "rush_td",
                   "rec", "targets", "rec_yds", "rec_td", "fum_lost", "tackles", "sacks", "tfl", "ints", "pd", "qb_hits",
@@ -444,12 +566,14 @@ def _players(st, key, TM) -> pd.DataFrame:
     car = players.career_table(box, rep)
     car["team"] = car["team_id"].map(key)
     nm = box.drop_duplicates("athlete_id", keep="last").set_index("athlete_id")["name"]
-    for t in playoffs.TEAMS:
+    by_athlete = {a: d.sort_values("season") for a, d in car.groupby("athlete_id")}
+    known = set(car["athlete_id"]) | set(tab["athlete_id"])
+    for t in TEAMS:
         ids = set(rost[rost["team_id"] == t]["id"]) if len(rost) else set(tab[tab["team_id"] == t]["athlete_id"])
-        ids &= set(car["athlete_id"]) | set(tab["athlete_id"])
+        ids &= known
         res = {}
         for aid in ids:
-            c = car[car["athlete_id"] == aid].sort_values("season")
+            c = by_athlete.get(aid, car.iloc[:0])
             rr = []
             for x in c.itertuples():
                 row = {"season": int(x.season), "team": x.team, "g": int(x.g)}
@@ -477,28 +601,44 @@ def _teams(st, key, TM, rows, results, upcoming, PH, pl, sty):
     S = st["S_now"]
     G = st["G"]
     fin = st["finals"]
+    by_season = {s: d for s, d in G.groupby("season")}
+    fin_by = {t: d for t, d in fin.groupby("team")}
+    games_by: dict[str, list] = {}
+    for g in results + upcoming:
+        games_by.setdefault(g["home"], []).append(g)
+        games_by.setdefault(g["away"], []).append(g)
+    pl_by: dict[str, list] = {}
+    for p in pl.to_dict("records"):
+        pl_by.setdefault(p["team"], []).append(p)
+    style_now = {x["team"]: x for x in json.loads((SITE_DATA / "style.json").read_text())["seasons"].get(str(S), [])}
+    PH_by = {t: d for t, d in PH.groupby("team")}
     for r in rows:
         t = r["id"]
-        sched = [g for g in results + upcoming if g["home"] == r["team"] or g["away"] == r["team"]]
-        sched.sort(key=lambda g: g["date"])
+        sched = sorted(games_by.get(r["team"], []), key=lambda g: g["date"])
         hist = []
-        for s, f in fin[fin["team"] == t].groupby("season"):
-            w, l, ti = _record(G[G["season"] == s], t)
-            post = G[(G["season"] == s) & (G["stype"] == 3) & ((G["home_id"] == t) | (G["away_id"] == t))]
+        for s, f in fin_by.get(t, fin.iloc[:0]).groupby("season"):
+            Gs = by_season.get(s, G.iloc[:0])
+            w, l, ti = _record(Gs, t)
+            post = Gs[(Gs["stype"] == 3) & ((Gs["home_id"] == t) | (Gs["away_id"] == t))]
             res = None
             if len(post):
                 last = post.sort_values("date").iloc[-1]
                 won = (last["home_pts"] > last["away_pts"]) == (last["home_id"] == t)
-                res = ("Won Super Bowl" if won and last["round"] == "Super Bowl" else
-                       f"Lost {last['round']}" if not won else f"Won {last['round']}")
+                rnd = last["round"]
+                if COLLEGE and rnd in ("Bowl", None) and isinstance(last.get("note"), str):
+                    rnd = last["note"].split(" Presented by")[0].split(" presented by")[0]
+                if COLLEGE and rnd == "CFP Championship":
+                    res = "Won national title" if won else "Lost CFP Championship"
+                else:
+                    res = ("Won Super Bowl" if won and rnd == "Super Bowl" else f"Lost {rnd}" if not won else f"Won {rnd}")
             hist.append({"season": int(s), "w": w, "l": l, "t": ti, "net": _r(float(f["pts_o"].iloc[0] - f["pts_d"].iloc[0]), 1),
                          "epa_net": _r(float(f["epa_o"].iloc[0] - f["epa_d"].iloc[0]), 3), "post": res})
-        roster = sorted([p for p in pl.to_dict("records") if p["team"] == r["team"]],
+        roster = sorted(pl_by.get(r["team"], []),
                         key=lambda p: -max([p.get(f"{k}_imp") or -9 for k in ("db", "rush", "tgt")] + [-9]))
-        ident = [x for x in json.loads((SITE_DATA / "style.json").read_text())["seasons"].get(str(S), []) if x["team"] == r["team"]]
+        ident = [style_now[r["team"]]] if r["team"] in style_now else []
         inj = [{"player": i["name"], "pos": i["pos"], "status": i["status"], "detail": i["detail"]}
                for i in st["inj"] if i.get("team_id") == t]
         write(f"teams/{r['slug']}.json", {"team": r, "schedule": sched,
-                                          "power": [[w, p] for w, p in PH[PH["team"] == t].sort_values("wk")[["wk", "power"]].itertuples(index=False)],
+                                          "power": [[w, p] for w, p in PH_by.get(t, PH.iloc[:0]).sort_values("wk")[["wk", "power"]].itertuples(index=False)],
                                           "history": hist, "players": roster, "identity": ident[0] if ident else None,
                                           "injuries": inj})

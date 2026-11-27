@@ -1,14 +1,14 @@
 # hike2vec
 
-Power ratings, game forecasts, quarterback and player values, team style identities, and playoff odds for the NFL.
-It's the football sibling of [hoop2vec](https://github.com/mkearney/hoop2vec): same design, same approach. Everything
+Power ratings, game forecasts, quarterback and player values, team style identities, and playoff odds for the NFL
+and Division I college football (FBS and FCS). It's the football sibling of [hoop2vec](https://github.com/mkearney/hoop2vec): same design, same approach. Everything
 is built from free public data (ESPN), every forecast uses only what was known before kickoff, and the models are
 graded on seasons they never saw, with closing betting lines as the yardstick. Ratings update within minutes of each
 final and are rebuilt from scratch every morning.
 
-**Site:** GitHub Pages, served from `docs/`. The home page picks a league (just the NFL for now). `docs/nfl/` runs the
-app in `docs/assets/` on its own data in `docs/nfl/data/`. The layout is per league, so college football can be added
-next to it later.
+**Site:** GitHub Pages, served from `docs/`. The home page picks a league. `docs/nfl/` and `docs/cfb/` each run the
+app in `docs/assets/` on their own data in `docs/<league>/data/`. College football is described in its own section
+below; everything else here applies to both leagues unless it says otherwise.
 
 ## What's on the site
 
@@ -113,38 +113,104 @@ k-means gives five archetypes. The names (Aerial machine, Run and launch, Grind 
 Run stuffers, No-fly zone, Leaky, Bend don't break, Boom or bust) are written by hand in
 `artifacts/nfl/style/style_names.json`.
 
+## College football
+
+The college side (`--cfb`, `docs/cfb/`) rates every Division I team, FBS and FCS, on one scale. It runs the same
+pipeline as the NFL: expected points, adjusted ratings, Elo, Kalman, quarterbacks, the linear model and the network,
+the blend, players, styles, and a season simulation. The differences come from the data and from the sport.
+
+* **Who's in.** Each season's Division I teams, their level (FBS or FCS), and their conference come from ESPN's
+  standings, so realignment is handled one season at a time. Games against teams outside Division I are dropped.
+  That leaves about 1,500 games a season and 27,600 since 2008. FBS play-by-play is nearly complete from 2008; FCS
+  play-by-play covers about 55 percent of FCS-vs-FCS games in 2008, 90 percent by 2013, and all of them now.
+* **Play text.** College play-by-play comes in three styles: full names ("Rocco Becht pass complete to Dominic Overby
+  for 6 yds"), scoring summaries ("Michael Trigg 4 Yd pass from Sawyer Robertson"), and the stats-crew style with
+  jersey numbers ("Shotgun #4 Z.Eckhaus pass complete short left to #18 J.Meredith"). `parse.py` reads all three and
+  matches 99 percent of passers, 97 percent of ball carriers, and 88 percent of targets to box scores. Overtime
+  (untimed possessions from the 25) is left out of EPA.
+* **FCS teams.** FBS teams beat FCS visitors by about 30 points at home. Elo and the Kalman rating start each FCS
+  team 25 points below an average FBS team and regress it toward that level between seasons, instead of toward an
+  average FBS team. College Elo and Kalman settings are wider than the NFL's, because college teams are much
+  farther apart.
+* **Power** is measured against an average FBS team, so most FCS teams are negative. The site's team key is the
+  school ("Ohio State"), and the NFL's conference and division columns hold the level and the conference.
+* **Travel.** Each team's home is the city where it played most of its home games that season, geocoded from an
+  offline table of US cities (downloaded once), and neutral sites are geocoded the same way.
+* **Quarterbacks.** College has no league-wide injury report, so the projected starter is usually last week's,
+  then ESPN's depth chart where it has one. The quarterback matters less in the college model: dropping it costs
+  0.0019 log loss (95% CI 0.0012 to 0.0026), against 0.0094 in the NFL.
+* **Styles.** College play text doesn't say shotgun, huddle, pass depth, run direction, or scramble, so college
+  styles use pass rate over expected, pace, sacks, fourth-and-short aggressiveness, explosive plays, success rates,
+  and third-down conversion rate. Names are in `artifacts/cfb/style/style_names.json` (Air it out, Ground and pound,
+  Option, Stuck in neutral, Firing on all cylinders; No-fly zone, Leaky, Run stuffers, Ballhawks, Lockdown).
+* **Lines.** ESPN has closing lines for most college games from 2013 on. Its 2012 college lines name the underdog
+  as the favorite, so they're dropped.
+
+### College Football Playoff odds
+
+`cfp.py` plays out the rest of the FBS season 10,000 times with the same per-season strength shocks as the NFL
+simulation. Conference title games use the teams ESPN has already slotted in; open slots go to the top two by
+conference record (ties: head-to-head, then overall record, then the stronger team). A conference with no title game
+crowns its best conference record. Selection uses a stand-in for the committee: a resume score of Power minus a
+fixed number of points per loss, with the penalty refit each day to the committee's latest top 25 (about 13 points
+per loss in late November 2026). The five best-scored conference champions get in, the next seven fill the field,
+seeding is straight, and the top four get byes. That's the 12-team format, which stays the same for 2026. First-round
+games are on the higher seed's campus; everything after is neutral. Once ESPN lists the bracket, the real field and
+seeds are used. The committee also weighs head-to-head, quality wins, and the eye test, so the bubble deserves some
+suspicion. FCS teams are rated and forecast, but the FCS playoff isn't simulated.
+
+### College backtest
+
+Season-ahead, 2012–2025, every game between two Division I teams, same rules as the NFL backtest:
+
+| Model | All games (20,425) | Bowls and CFP (608) | Games with a closing line (9,908) |
+|---|---|---|---|
+| **hike2vec blend** | **0.4986** | 0.6431 | 0.4903 |
+| Linear game model | 0.4990 | 0.6483 | 0.4909 |
+| Matchup network | 0.5002 | **0.6365** | 0.4923 |
+| Kalman rating | 0.5017 | 0.6437 | 0.4941 |
+| Elo | 0.5277 | 0.6501 | 0.5205 |
+| Adjusted points | 0.5301 | 0.6672 | 0.5243 |
+| Closing line (benchmark only) | – | – | **0.4807** |
+
+The blend picks the winner 74.7 percent of the time and beats the linear model by a hair (0.0005, 95% CI 0.0001 to
+0.0009). The Kalman rating does much better in college than Elo, by 0.026. The closing line beats the blend by
+0.010, a bit more than in the NFL. σ is 15.4 points, and home field is worth about 3.4 points right now.
+
 ## Usage
 
 ```bash
 pip install -r requirements.txt
 
 python -m hike2vec daily      # refresh the season -> EPA, ratings, forecasts, playoff odds, players, styles, site JSON
+                              # (add --cfb for college football; --nfl is the default)
 python -m hike2vec live       # the same, run as games finish
 python -m hike2vec train      # + refit expected points and the live game models
 python -m hike2vec backtest   # + season-ahead backtest of every model (re-chooses the blend weight and sigma)
 python -m hike2vec all        # backtest + publish
 python -m hike2vec publish    # re-export from the cached data, no network
 python -m hike2vec site       # rewrite the page shells and crawl files
-python -m hike2vec check      # exit 0 if ESPN has a final the site doesn't (standard library only)
+python -m hike2vec check      # exit 0 if ESPN has a final the site doesn't (standard library only; both leagues)
 python -m hike2vec watch 45   # poll while games are on; exit 0 at the first new final
 python -m hike2vec active 120 # exit 0 if a game is in progress or kicks off within 120 minutes
 ```
 
-A fresh data cache downloads every game since 2008 (about 5,000 compact summaries) in two or three minutes; after
-that only the current season is fetched. A full refresh takes about a minute. Requests identify themselves
+A fresh NFL data cache downloads every game since 2008 (about 5,000 compact summaries) in two or three minutes; the
+college cache (about 28,000 games) takes 15 to 20. After that only the current season is fetched. A full refresh
+takes about a minute for the NFL and a few minutes for college. Requests identify themselves
 (`hike2vec-research/1.0`). To preview locally: `cd docs && python -m http.server`.
 
 ### Automation
 
-* `.github/workflows/daily.yml`: every morning, the full refresh, committed.
+* `.github/workflows/daily.yml`: every morning, the full refresh for each league, committed.
 * `.github/workflows/live.yml`: updates the site within a few minutes of every final (`hike2vec/live.py`).
   GitHub's cron is best-effort and can go hours without firing, so a live run doesn't just look once. While games
   are in progress or kick off within two hours, it polls ESPN's scoreboard every minute (up to 45 minutes) and
-  refreshes as soon as a game ends that the site doesn't have. The refresh takes about a minute, then the run
+  refreshes as soon as a game ends that the site doesn't have, in whichever league it ended. The refresh takes about a minute, then the run
   commits and redeploys. At the end of each run, if games are still going, it starts its own next run, so one cron
   firing carries the updates through a whole slate. With no games near, a run takes a few seconds and installs
   nothing. Games that ended in the last 36 hours are re-fetched on every refresh, in case ESPN corrects a stat.
-* `.github/workflows/retrain.yml`: monthly retrain and backtest, or on demand.
+* `.github/workflows/retrain.yml`: monthly retrain and backtest for each league, or on demand.
 * `.github/workflows/pages.yml`: deploys `docs/` to GitHub Pages. The other workflows call it after they push.
 * `.github/workflows/tests.yml`: unit tests.
 
@@ -156,8 +222,8 @@ own domain.
 
 ```
 hike2vec/            python package
-  config.py          league, paths, season calendar (HIKE2VEC_LEAGUE; only nfl for now)
-  espn.py            schedule, compact game summaries, injuries, depth charts, rosters
+  config.py          league, paths, season calendar (HIKE2VEC_LEAGUE: nfl or cfb)
+  espn.py            schedule, compact game summaries, injuries, depth charts, rosters, college membership
   parse.py           summaries -> games, plays (with passer, rusher, target), player box scores
   epa.py             expected points model and EPA
   ratings.py         adjusted ratings (ridge snapshots), Elo, Kalman
@@ -165,11 +231,12 @@ hike2vec/            python package
   features.py        point-in-time modelling table
   model.py           linear model, matchup network, rating baselines, backtest, blend
   players.py         player EPA by role, season and career tables
-  playoffs.py        season simulation, seeding, tiebreakers, bracket
+  playoffs.py        NFL season simulation, seeding, tiebreakers, bracket
+  cfp.py             college: FBS season simulation, conference title games, CFP selection and bracket
   style.py           team tendencies, factor model, archetypes
   pipeline.py        end to end;  export.py: site JSON;  site.py, share.py, brand.py: page shells and images
   live.py            new-final check for the live workflow
-artifacts/nfl/       fitted models, backtest, style model and names
-history/nfl/         closing lines and pre-kickoff forecasts kept across runs
-docs/                static site: index.html (choose a league), assets/ (shared app), nfl/
+artifacts/<league>/  fitted models, backtest, style model and names
+history/<league>/    closing lines and pre-kickoff forecasts kept across runs
+docs/                static site: index.html (choose a league), assets/ (shared app), nfl/, cfb/
 ```

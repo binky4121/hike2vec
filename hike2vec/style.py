@@ -6,6 +6,9 @@ the league average by how many plays they rest on, and stated relative to that s
 and a 2026 offense are compared with their own peers. A factor analysis (varimax) of every team-season since 2009
 gives three named dimensions per side, and k-means on those gives five archetypes per side. The names are written
 by hand from the loadings and centroids (artifacts/<league>/style/style_names.json).
+
+College play text doesn't say shotgun or no huddle, how deep a pass went, where a run went, or whether a dropback
+became a scramble, so college styles use the tendencies that are left plus third-down conversion rate.
 """
 from __future__ import annotations
 
@@ -14,7 +17,7 @@ import json
 import numpy as np
 import pandas as pd
 
-from .config import ARTIFACTS
+from .config import ARTIFACTS, COLLEGE
 
 STYLE_DIR = ARTIFACTS / "style"
 STYLE_DIR.mkdir(parents=True, exist_ok=True)
@@ -45,6 +48,11 @@ DEF = {
     "opp_scramble": "Opponents' scrambles per dropback",
     "opp_outside": "Opponents' runs to the edge",
 }
+if COLLEGE:
+    OFF = {k: OFF[k] for k in ("proe", "pace", "sack", "go4", "explosive", "pass_sr", "rush_sr")}
+    OFF["third"] = "Third-down conversion rate"
+    DEF = {k: DEF[k] for k in ("opp_proe", "sack", "takeaway", "explosive", "pass_sr", "rush_sr")}
+    DEF["third"] = "Opponents' third-down conversion rate"
 BLOCKS = {"offense": OFF, "defense": DEF}
 N_FACT, N_ARCH = 3, 5
 SHRINK = 150.0   # plays of prior weight toward the league rate
@@ -80,6 +88,7 @@ def team_season(p: pd.DataFrame) -> pd.DataFrame:
     s["deep_f"] = s["deep"].astype("float").where(s["deep"].notna())
     s["expl"] = (s["yds"].fillna(0) >= 20).astype(float)
     s["take"] = (s["interception"] | s["fumble_lost"]).astype(float)
+    s["conv"] = ((s["yds"].fillna(0) >= s["togo"]) | s["td"]).astype(float).where(s["down"] == 3)
     s["hit"] = s["text"].str.contains(r"\[", regex=True).astype(float)  # ESPN marks QB hits in brackets
     go_sit = s["down"].eq(4) & s["togo"].le(2) & s["yl100"].between(30, 70)
     # pace: seconds between consecutive neutral offensive plays in the same quarter
@@ -105,7 +114,7 @@ def team_season(p: pd.DataFrame) -> pd.DataFrame:
             "scramble": s[s["is_pass"] == 1].groupby(["season", team])["scramble"].mean(),
             "sack": s[s["is_pass"] == 1].groupby(["season", team])["sack"].mean(),
             "hits": s[s["is_pass"] == 1].groupby(["season", team])["hit"].mean(),
-            "explosive": gb["expl"].mean(), "takeaway": gb["take"].mean(),
+            "explosive": gb["expl"].mean(), "takeaway": gb["take"].mean(), "third": gb["conv"].mean(),
             "pass_sr": s[s["is_pass"] == 1].groupby(["season", team])["success"].mean(),
             "rush_sr": s[s["is_pass"] == 0].groupby(["season", team])["success"].mean(),
             "go4": go.groupby(["season", team])["go"].mean() if side == "o" else np.nan,

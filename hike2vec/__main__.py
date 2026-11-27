@@ -1,4 +1,4 @@
-"""python -m hike2vec <mode> [--nfl]"""
+"""python -m hike2vec <mode> [--nfl|--cfb]"""
 from __future__ import annotations
 
 import os
@@ -10,12 +10,13 @@ MODES = ("daily", "live", "train", "backtest", "all", "publish", "site", "check"
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     for a in list(argv):
-        if a.startswith("--") and a[2:] in ("nfl",):
+        if a.startswith("--") and a[2:] in ("nfl", "cfb"):
             os.environ["HIKE2VEC_LEAGUE"] = a[2:]
+            os.environ["HIKE2VEC_LIVE_LEAGUES"] = a[2:]     # check / watch / active: just this league
             argv.remove(a)
     mode = argv[0] if argv else "daily"
     if mode not in MODES:
-        sys.exit(f"usage: python -m hike2vec [{'|'.join(MODES)}] [--nfl]")
+        sys.exit(f"usage: python -m hike2vec [{'|'.join(MODES)}] [--nfl|--cfb]")
     if mode == "site":
         from . import site
         site.write()

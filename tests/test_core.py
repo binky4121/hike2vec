@@ -1,8 +1,9 @@
-"""Core checks: play parsing, scoring cleanup, EPA, quarterback values, the game models' symmetry, and seeding."""
+"""Core checks: play parsing (NFL and college), scoring cleanup, EPA, quarterback values, the game models' symmetry,
+NFL seeding, and the College Football Playoff simulation."""
 import numpy as np
 import pandas as pd
 
-from hike2vec import epa, parse, playoffs, qb
+from hike2vec import cfp, epa, parse, playoffs, qb
 from hike2vec.model import Linear, lin_X
 
 
@@ -111,7 +112,43 @@ def test_live_activity_and_new_finals(monkeypatch):
     assert not live.is_active(ev, 60, now)
     assert live.is_active(ev, 120, now)
     assert live.is_active([{**ev[1], "state": "in"}], 0, now)
-    monkeypatch.setattr(live, "finals_on_site", lambda: {"1"})
+    monkeypatch.setattr(live, "finals_on_site", lambda lg="nfl": {"1"})
     assert live.new_finals(ev) == []
-    monkeypatch.setattr(live, "finals_on_site", lambda: set())
+    monkeypatch.setattr(live, "finals_on_site", lambda lg="nfl": set())
     assert [e["id"] for e in live.new_finals(ev)] == ["1"]
+    # a college final the site already has doesn't count, whichever league the NFL list holds
+    monkeypatch.setattr(live, "finals_on_site", lambda lg="nfl": {"9"} if lg == "cfb" else set())
+    assert live.new_finals([{**ev[0], "id": "9", "league": "cfb"}]) == []
+
+
+def test_college_play_text():
+    ca = parse.college_actors
+    assert ca("Rocco Becht pass complete to Dominic Overby for 6 yds to the KSU 49", "pass") == ("Rocco Becht", None, "Dominic Overby")
+    assert ca("R. Becht pass to D. Overby for 23 yds for a TD (K. Konrardy KICK)", "pass") == ("R. Becht", None, "D. Overby")
+    assert ca("Michael Trigg 4 Yd pass from Sawyer Robertson (Connor Hawkins Kick)", "pass") == ("Sawyer Robertson", None, "Michael Trigg")
+    assert ca("Shotgun #4 Z.Eckhaus pass complete short left to #18 J.Meredith caught at LAT35, for 12 yards", "pass") == ("Z.Eckhaus", None, "J.Meredith")
+    assert ca("Becht, Rocco pass incomplete to Eli Green", "pass")[0] == "Rocco Becht"
+    assert ca("Abu Sama III run for a loss of 6 yards", "rush") == (None, "Abu Sama III", None)
+    assert ca("Rocco Becht sacked by Jordan Allen for a loss of 4 yards", "pass")[0] == "Rocco Becht"
+
+
+def test_cfp_title_game_note_and_bracket():
+    confs = ["Big 12", "Big Ten", "SEC", "Conference USA", "American"]
+    assert cfp.ccg_conf("Edward Jones Big 12 Championship", confs) == "Big 12"
+    assert cfp.ccg_conf("Big Ten Championship", confs) == "Big Ten"
+    assert cfp.ccg_conf("FCS Championship - First Round", confs) is None
+    # 16 FBS teams in two conferences, team 0 by far the best; no games left, so the field is set by the score
+    teams = [str(i) for i in range(16)]
+    conf = {t: ("SEC" if int(t) < 8 else "Big Ten") for t in teams}
+    power = {t: 20.0 - 2 * int(t) for t in teams}
+    done = pd.DataFrame(columns=["home_id", "away_id", "neutral", "margin"])
+    rem = pd.DataFrame(columns=["home_id", "away_id", "neutral"])
+    ccgs = {"SEC": {"winner": "0", "teams": ["0", "1"]}, "Big Ten": {"winner": "8", "teams": ["8", "9"]}}
+    fn = lambda h, a, n, p: power[h] - power[a] + (0 if n else 2.5)  # noqa: E731
+    sim = cfp.simulate(teams, teams, conf, done, rem, ccgs, fn, 16.0, {t: 2.0 for t in teams}, power, 6.0, n_sims=400)
+    by = {t["id"]: t for t in sim["teams"]}
+    assert by["0"]["p_conf"] == 1 and by["0"]["p_cfp"] == 1 and by["8"]["p_cfp"] == 1   # champions are in
+    assert abs(sum(t["p_cfp"] for t in sim["teams"]) - 12) < 1e-9
+    assert abs(sum(t["p_champ"] for t in sim["teams"]) - 1) < 1e-9
+    assert by["0"]["p_champ"] > by["11"]["p_champ"]
+    assert len(sim["today"]) == 12 and sim["today"][0] == "0"

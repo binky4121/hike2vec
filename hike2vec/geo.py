@@ -1,8 +1,19 @@
-"""Stadium locations (lat, lon) for travel distance. Keyed by ESPN team id, with the years a team played elsewhere,
-plus the neutral and international cities that have hosted games."""
+"""Stadium locations (lat, lon) for travel distance.
+
+NFL: keyed by ESPN team id, with the years a team played elsewhere, plus the neutral and international cities that
+have hosted games. College: each team's home is the city where it played most of its home games that season,
+geocoded from an offline table of US cities (downloaded once and cached), and neutral sites are geocoded the same
+way.
+"""
 from __future__ import annotations
 
+import csv
+import io
 import math
+from collections import Counter
+from functools import lru_cache
+
+from .config import COLLEGE, RAW
 
 HOME = {
     "1": (33.755, -84.401), "2": (42.774, -78.787), "3": (41.862, -87.617), "4": (39.095, -84.516),
@@ -33,16 +44,78 @@ CITY = {
 }
 
 
+CITIES_URL = "https://raw.githubusercontent.com/kelvins/US-Cities-Database/main/csv/us_cities.csv"
+COLLEGE_HOMES: dict[str, dict[int, tuple[float, float]]] = {}   # team -> season -> location (set by the pipeline)
+
+
+@lru_cache(maxsize=1)
+def _cities() -> dict[tuple[str, str], tuple[float, float]]:
+    path = RAW / "us_cities.csv"
+    if not path.exists():
+        from .http import get
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(get(CITIES_URL).content)
+    out = {}
+    for r in csv.DictReader(io.StringIO(path.read_text(encoding="utf8"))):
+        out.setdefault((r["CITY"].lower(), r["STATE_CODE"].lower()), (float(r["LATITUDE"]), float(r["LONGITUDE"])))
+    return out
+
+
+@lru_cache(maxsize=None)
+def geocode(city: str | None, state: str | None):
+    if not isinstance(city, str) or not city:
+        return None
+    state = state if isinstance(state, str) else None
+    if city in CITY and not state:
+        return CITY[city]
+    c, st = city.strip().lower(), (state or "").strip().lower()
+    try:
+        table = _cities()
+    except Exception:
+        return CITY.get(city)
+    for cand in (c, c.replace("st. ", "saint "), c.replace("saint ", "st. "), c.replace("ft. ", "fort "),
+                 c.replace("mt. ", "mount "), c.replace("-", " "), c.split(",")[0], c.split("/")[0].strip()):
+        if (cand, st) in table:
+            return table[(cand, st)]
+    return CITY.get(city)
+
+
+def set_college_homes(games) -> None:
+    """Each team's most common home city per season, from games with home_id, season, neutral, city and state."""
+    cnt: dict[tuple[str, int], Counter] = {}
+    for r in games[~games["neutral"].astype(bool)][["home_id", "season", "city", "state"]].itertuples(index=False):
+        if isinstance(r.city, str) and r.city:
+            cnt.setdefault((r.home_id, int(r.season)), Counter())[(r.city, r.state)] += 1
+    COLLEGE_HOMES.clear()
+    for (t, s), c in cnt.items():
+        for (city, state), _ in c.most_common():
+            loc = geocode(city, state)
+            if loc:
+                COLLEGE_HOMES.setdefault(t, {})[s] = loc
+                break
+
+
 def home_loc(team: str, season: int):
+    if COLLEGE:
+        h = COLLEGE_HOMES.get(team)
+        if not h:
+            return None
+        past = [s for s in h if s <= season]
+        return h[max(past)] if past else h[min(h)]
     for (t, last), loc in MOVED.items():
         if t == team and season <= last:
             return loc
     return HOME.get(team)
 
 
-def venue_loc(home: str, season: int, neutral: bool, city: str | None):
-    if neutral and city and city in CITY:
-        return CITY[city]
+def venue_loc(home: str, season: int, neutral: bool, city: str | None, state: str | None = None):
+    if neutral and city:
+        if COLLEGE:
+            loc = geocode(city, state)
+            if loc:
+                return loc
+        elif city in CITY:
+            return CITY[city]
     return home_loc(home, season)
 
 

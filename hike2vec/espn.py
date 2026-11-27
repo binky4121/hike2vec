@@ -1,4 +1,5 @@
-"""ESPN's public NFL API: the schedule (scoreboard by week) and one compact summary per finished game.
+"""ESPN's public football API (NFL or college): the schedule (scoreboard by week) and one compact summary per finished
+game. For college football, also Division I membership (FBS or FCS, and the conference) from the standings.
 
 A game summary from ESPN is about 0.5 MB, mostly news, video and logos. Only what the models use is kept on disk
 (gzip JSON, about 20 KB a game): teams and score, venue, the box score, every play with its down, distance and field
@@ -9,20 +10,48 @@ from __future__ import annotations
 import datetime as dt
 from concurrent.futures import ThreadPoolExecutor
 
-from .config import ESPN_BASE, RAW, current_season, regular_weeks
+from .config import CFB_GROUPS, COLLEGE, ESPN_BASE, ESPN_SLUG, RAW, current_season, regular_weeks
 from .http import cached_json, get_json, read_gz, write_gz
 
 # postseason week numbers on ESPN: 1 wild card, 2 divisional, 3 conference championships, 4 Pro Bowl, 5 Super Bowl
 POST_ROUND = {1: "Wild Card", 2: "Divisional", 3: "Conference", 5: "Super Bowl"}
 
 
-def _week_url(season: int, stype: int, week: int) -> str:
-    return f"{ESPN_BASE}/scoreboard?dates={season}&seasontype={stype}&week={week}&limit=100"
+def cfb_round(note: str | None, stype) -> str | None:
+    """College postseason round from ESPN's game note ("College Football Playoff Semifinal at the ...")."""
+    n = note.lower() if isinstance(note, str) else ""
+    if "college football playoff" in n or "cfp" in n:
+        for k, v in (("first round", "CFP First Round"), ("quarterfinal", "CFP Quarterfinal"), ("semifinal", "CFP Semifinal"),
+                     ("championship", "CFP Championship")):
+            if k in n:
+                return v
+    if "bcs national championship" in n or (stype == 3 and "national championship" in n and "fcs" not in n):
+        return "CFP Championship"
+    if "fcs" in n and ("championship" in n or "playoff" in n):
+        return "FCS Playoffs"
+    if stype == 3:
+        return "Bowl"
+    if "championship" in n:
+        return "Conference Championship"
+    return None
+
+
+def round_of(stype, week, note=None) -> str | None:
+    if COLLEGE:
+        return cfb_round(note, stype)
+    return POST_ROUND.get(week) if stype == 3 else None
+
+
+def _week_url(season: int, stype: int, week: int, group: str | None = None) -> str:
+    g = f"&groups={group}" if group else ""
+    return f"{ESPN_BASE}/scoreboard?dates={season}&seasontype={stype}&week={week}{g}&limit=300"
 
 
 def _event_row(e: dict, season: int, stype: int, week: int) -> dict | None:
+    if not e.get("competitions"):
+        return None
     c = e["competitions"][0]
-    comp = {x["homeAway"]: x for x in c["competitors"]}
+    comp = {x.get("homeAway"): x for x in c.get("competitors", [])}
     if "home" not in comp or "away" not in comp:
         return None
     h, a = comp["home"], comp["away"]
@@ -50,7 +79,11 @@ def _event_row(e: dict, season: int, stype: int, week: int) -> dict | None:
             pass
         line = {"home_line": sp, "total_line": od.get("overUnder"), "line_provider": (od.get("provider") or {}).get("name")}
         break
+    notes = [x.get("headline") for x in c.get("notes") or [] if x.get("headline")]
     return {**line, "event_id": str(e["id"]), "season": season, "stype": stype, "week": week,
+            "note": notes[0] if notes else None,
+            "home_conf": str(h["team"].get("conferenceId")) if h["team"].get("conferenceId") else None,
+            "away_conf": str(a["team"].get("conferenceId")) if a["team"].get("conferenceId") else None,
             "date": e.get("date"), "status": st.get("name"), "completed": bool(st.get("completed")),
             "home_id": str(h["team"]["id"]), "away_id": str(a["team"]["id"]),
             "home_abbr": h["team"].get("abbreviation"), "away_abbr": a["team"].get("abbreviation"),
@@ -60,16 +93,20 @@ def _event_row(e: dict, season: int, stype: int, week: int) -> dict | None:
 
 
 def schedule(season: int, refresh: bool | None = None) -> list[dict]:
-    """Every regular-season and postseason game of a season (preseason and the Pro Bowl skipped)."""
+    """Every regular-season and postseason game of a season (preseason and the Pro Bowl skipped). College: every
+    game on the FBS and FCS scoreboards (all of ESPN's postseason sits in its "week 1")."""
     if refresh is None:
         refresh = season >= current_season()
-    weeks = [(2, w) for w in range(1, regular_weeks(season) + 1)] + [(3, w) for w in (1, 2, 3, 5)]
+    if COLLEGE:
+        weeks = [(2, w, g) for g in CFB_GROUPS for w in range(1, regular_weeks(season) + 1)] + [(3, 1, g) for g in CFB_GROUPS]
+    else:
+        weeks = [(2, w, None) for w in range(1, regular_weeks(season) + 1)] + [(3, w, None) for w in (1, 2, 3, 5)]
 
     def one(sw):
-        stype, week = sw
-        path = RAW / "scoreboard" / str(season) / f"{stype}-{week:02d}.json.gz"
+        stype, week, group = sw
+        path = RAW / "scoreboard" / str(season) / f"{stype}-{week:02d}{'-' + group if group else ''}.json.gz"
         try:
-            d = cached_json(_week_url(season, stype, week), path, refresh=refresh)
+            d = cached_json(_week_url(season, stype, week, group), path, refresh=refresh)
         except Exception as e:
             print(f"  scoreboard {season} {stype}/{week}: {e}")
             return []
@@ -212,7 +249,7 @@ def depth_qbs(team_ids: list[str], season: int) -> dict[str, list[dict]]:
     """Each team's quarterbacks in depth-chart order (the starter first), from ESPN's depth chart."""
     def one(tid):
         try:
-            d = get_json(f"https://sports.core.api.espn.com/v2/sports/football/leagues/nfl/seasons/{season}/teams/{tid}/depthcharts")
+            d = get_json(f"https://sports.core.api.espn.com/v2/sports/football/leagues/{ESPN_SLUG}/seasons/{season}/teams/{tid}/depthcharts")
         except Exception:
             return tid, None
         for chart in d.get("items", []):
@@ -260,4 +297,35 @@ def rosters(team_ids: list[str]) -> list[dict]:
     with ThreadPoolExecutor(6) as ex:
         for rows in ex.map(one, team_ids):
             out.extend(rows)
+    return out
+
+
+# ------------------------------------------------------------------ college: Division I membership
+CONF_NAME = {"FBS Indep.": "Independent", "FCS Indep.": "Independent", "American": "American", "CUSA": "Conference USA"}
+
+
+def members(season: int, refresh: bool | None = None) -> dict[str, dict]:
+    """Every Division I team of a season: ESPN team id -> {"level": FBS/FCS, "conf_id", "conf"}, from ESPN's standings.
+    ESPN files the old WAC (an FBS conference through 2012) under FCS for some seasons; that is put right here."""
+    if refresh is None:
+        refresh = season >= current_season()
+    out: dict[str, dict] = {}
+    for group, level in CFB_GROUPS.items():
+        url = f"https://site.api.espn.com/apis/v2/sports/football/{ESPN_SLUG}/standings?season={season}&group={group}"
+        try:
+            d = cached_json(url, RAW / "standings" / f"{season}-{group}.json.gz", refresh=refresh)
+        except Exception as e:
+            print(f"  standings {season}/{group}: {e}")
+            continue
+        for conf in d.get("children", []):
+            cid = str(conf.get("id"))
+            name = conf.get("shortName") or conf.get("name") or conf.get("abbreviation")
+            lvl = "FBS" if (cid == "16" and season <= 2012) else level
+            entries = list((conf.get("standings") or {}).get("entries", []))
+            for sub in conf.get("children", []):          # conferences with divisions
+                entries += (sub.get("standings") or {}).get("entries", [])
+            for e in entries:
+                tid = str((e.get("team") or {}).get("id"))
+                if tid and tid != "None":
+                    out[tid] = {"level": lvl, "conf_id": cid, "conf": CONF_NAME.get(name, name)}
     return out

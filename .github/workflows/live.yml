@@ -1,12 +1,13 @@
 name: live
 
-# Updates the site within a few minutes of every final.
+# Updates the site within a few minutes of every final, NFL and college.
 #
 # GitHub's cron is best-effort (it can go hours without firing), so a run doesn't just look once: while games are in
-# progress or about to kick off it polls ESPN's scoreboard every minute, for up to 45 minutes, and refreshes as soon
-# as a game ends that the site doesn't have yet (about a minute, then commit and deploy). At the end of every run, if
-# games are still going or start within two hours, it starts its own next run. One cron firing carries the updates
-# through a whole slate; with no games near, a run takes a few seconds. The checks use only the standard library.
+# progress or about to kick off it polls ESPN's scoreboards every minute, for up to 45 minutes, and refreshes as soon
+# as a game ends that the site doesn't have yet (only the leagues with new finals, then commit and deploy). At the end
+# of every run, if games are still going or start within two hours, it starts its own next run. One cron firing
+# carries the updates through a whole slate; with no games near, a run takes a few seconds. The checks use only the
+# standard library.
 
 on:
   schedule:
@@ -17,6 +18,10 @@ on:
         description: "Refresh now even if there are no new finals"
         type: boolean
         default: false
+      leagues:
+        description: "Leagues to refresh when forcing (space-separated)"
+        type: string
+        default: "nfl cfb"
 
 permissions:
   contents: write
@@ -29,7 +34,7 @@ concurrency:
 jobs:
   live:
     runs-on: ubuntu-latest
-    timeout-minutes: 70
+    timeout-minutes: 90
     outputs:
       updated: ${{ steps.watch.outputs.updated }}
     steps:
@@ -40,8 +45,14 @@ jobs:
           cache: pip
       - name: Wait for a final (polls while games are on)
         id: watch
+        env:
+          FORCE_LEAGUES: ${{ inputs.leagues }}
         run: |
-          if [ "${{ inputs.force }}" = "true" ] || python -m hike2vec watch 45; then
+          if [ "${{ inputs.force }}" = "true" ]; then
+            lgs=$(echo "$FORCE_LEAGUES" | tr -cd 'a-z ')
+            echo "leagues=${lgs:-nfl cfb}" >> "$GITHUB_OUTPUT"
+            echo "updated=true" >> "$GITHUB_OUTPUT"
+          elif python -m hike2vec watch 45; then
             echo "updated=true" >> "$GITHUB_OUTPUT"
           else
             echo "updated=false" >> "$GITHUB_OUTPUT"
@@ -49,30 +60,51 @@ jobs:
       - name: Install
         if: steps.watch.outputs.updated == 'true'
         run: pip install -r requirements.txt
-      - name: Restore data cache
-        if: steps.watch.outputs.updated == 'true'
+      - name: Restore data cache (nfl)
+        if: steps.watch.outputs.updated == 'true' && contains(steps.watch.outputs.leagues, 'nfl')
         uses: actions/cache/restore@v4
         with:
           path: data/nfl
           key: hike2vec-data-nfl-${{ github.run_id }}
           restore-keys: hike2vec-data-nfl-
+      - name: Restore data cache (cfb)
+        if: steps.watch.outputs.updated == 'true' && contains(steps.watch.outputs.leagues, 'cfb')
+        uses: actions/cache/restore@v4
+        with:
+          path: data/cfb
+          key: hike2vec-data-cfb-${{ github.run_id }}
+          restore-keys: hike2vec-data-cfb-
       - name: Live refresh
         if: steps.watch.outputs.updated == 'true'
-        run: python -m hike2vec live --nfl
-      - name: Save data cache
-        if: always() && steps.watch.outputs.updated == 'true'
+        env:
+          LEAGUES: ${{ steps.watch.outputs.leagues }}
+        run: |
+          for lg in $LEAGUES; do
+            python -m hike2vec live --$lg
+          done
+      - name: Save data cache (nfl)
+        if: always() && steps.watch.outputs.updated == 'true' && contains(steps.watch.outputs.leagues, 'nfl')
         uses: actions/cache/save@v4
         with:
           path: data/nfl
           key: hike2vec-data-nfl-${{ github.run_id }}
+      - name: Save data cache (cfb)
+        if: always() && steps.watch.outputs.updated == 'true' && contains(steps.watch.outputs.leagues, 'cfb')
+        uses: actions/cache/save@v4
+        with:
+          path: data/cfb
+          key: hike2vec-data-cfb-${{ github.run_id }}
       - name: Commit results
         if: steps.watch.outputs.updated == 'true'
+        env:
+          LEAGUES: ${{ steps.watch.outputs.leagues }}
         run: |
           git config user.name "Michael W. Kearney"
           git config user.email "13401460+mkearney@users.noreply.github.com"
-          git add docs artifacts/nfl history/nfl
+          for lg in $LEAGUES; do git add artifacts/$lg history/$lg; done
+          git add docs
           git diff --cached --quiet && exit 0
-          git commit -q -m "Live update (nfl) $(date -u '+%F %H:%M')"
+          git commit -q -m "Live update (${LEAGUES// /, }) $(date -u '+%F %H:%M')"
           # if main moved while this ran, keep this run's data and rebuild the page shells from the newest code
           git pull --rebase -X theirs --autostash
           python -m hike2vec site

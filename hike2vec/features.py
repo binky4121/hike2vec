@@ -23,7 +23,7 @@ def side_frame(games: pd.DataFrame, snaps: pd.DataFrame, finals: pd.DataFrame, e
     for side, opp in (("home", "away"), ("away", "home")):
         rows.append(pd.DataFrame({"event_id": g["event_id"], "season": g["season"], "wk": g["wk"], "date": g["date"],
                                   "team": g[f"{side}_id"], "side": side, "neutral": g["neutral"],
-                                  "city": g["city"], "home_id": g["home_id"]}))
+                                  "city": g["city"], "state": g["state"] if "state" in g else None, "home_id": g["home_id"]}))
     s = pd.concat(rows, ignore_index=True)
     s = s.merge(snaps[["season", "wk", "team", "gp"] + CUR], on=["season", "wk", "team"], how="left")
     f = finals[["season", "team"] + CUR].copy()
@@ -49,7 +49,7 @@ def side_frame(games: pd.DataFrame, snaps: pd.DataFrame, finals: pd.DataFrame, e
     prev_season = s.groupby("team")["season"].shift(1)
     rest = (dt - prev).dt.total_seconds() / 86400
     s["rest"] = np.where(prev_season == s["season"], np.clip(rest, 3, 15), 15.0)
-    loc_v = [geo.venue_loc(h, se, n, c) for h, se, n, c in zip(s["home_id"], s["season"], s["neutral"], s["city"])]
+    loc_v = [geo.venue_loc(h, se, n, c, st) for h, se, n, c, st in zip(s["home_id"], s["season"], s["neutral"], s["city"], s["state"])]
     loc_t = [geo.home_loc(t, se) for t, se in zip(s["team"], s["season"])]
     s["travel"] = [geo.miles(a, b) / 1000 for a, b in zip(loc_t, loc_v)]
     s["elo"] = s["elo"].fillna(1505.0)

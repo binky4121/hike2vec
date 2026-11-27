@@ -413,6 +413,7 @@ h2.day { margin: 22px 0 10px; font-size: 16px; }
 .choose-hero .sub { color: var(--text-2); font-size: 16px; line-height: 1.55; margin: 0; }
 .choices { display: grid; grid-template-columns: 1fr; gap: 28px; max-width: 1180px; margin: 0 auto 56px; }
 .group-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.group-cards:has(> :only-child) { grid-template-columns: 1fr; }
 .choices-head { font-size: 13px; font-weight: 650; text-transform: uppercase; letter-spacing: .08em; color: var(--text-3); margin: 0 0 10px; }
 .choice { display: flex; flex-direction: column; gap: 10px; padding: 22px 22px 20px; color: var(--text); border: 1px solid var(--border);
   transition: border-color .15s, transform .15s, box-shadow .15s; }

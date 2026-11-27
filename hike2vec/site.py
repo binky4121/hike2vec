@@ -30,7 +30,7 @@ def asset_v(name: str) -> str:
     return hashlib.sha1(f.read_bytes()).hexdigest()[:10] if f.exists() else "0"
 
 
-ABOUT = {"nfl": "National Football League"}
+ABOUT = {"nfl": "National Football League", "cfb": "NCAA Division I college football"}
 
 
 def structured(*, title: str, desc: str, url: str, image: str | None, S: dict, league: str | None) -> dict:
@@ -49,8 +49,9 @@ def structured(*, title: str, desc: str, url: str, image: str | None, S: dict, l
         page["about"] = {"@type": "SportsOrganization", "name": ABOUT[league]}
         data_url = f"{SITE_URL}/{league}/data/ratings.json"
         graph_extra.append({"@type": "Dataset", "@id": f"{url}#ratings", "name": f"hike2vec {ABOUT[league]} power ratings",
-                            "description": f"Daily power ratings for every team in the {ABOUT[league]}: power, adjusted offense and "
-                                           "defense, EPA per play, the starting quarterback, strength of schedule and playoff odds.",
+                            "description": f"Daily power ratings for every team in {'the ' if league == 'nfl' else ''}{ABOUT[league]}: "
+                                           "power, adjusted offense and defense, EPA per play, the starting quarterback, strength of "
+                                           "schedule and playoff odds.",
                             "url": url, "isAccessibleForFree": True, "creator": {"@id": site_id},
                             **({"dateModified": S["iso"]} if S.get("iso") else {}),
                             "distribution": [{"@type": "DataDownload", "encodingFormat": "application/json", "contentUrl": data_url}]})
@@ -125,14 +126,19 @@ THEME_BTN = ('<button class="icon-btn" id="theme" title="Toggle theme" aria-labe
 LEAGUES = {
     "nfl": {"name": "NFL", "full": "the NFL", "src": "ESPN",
             "blurb": "Ratings, quarterbacks, players, forecasts and playoff odds."},
+    "cfb": {"name": "College", "full": "Division I college football", "src": "ESPN",
+            "blurb": "Every FBS and FCS team: ratings, quarterbacks, players, forecasts and College Football Playoff odds."},
 }
 PRO_LEAGUES = ("nfl",)
+COLLEGE_LEAGUES = ("cfb",)
 NAV = [("ratings", "Ratings"), ("players", "Players"), ("playoffs", "Playoffs"), ("matchup", "Matchup Lab"),
        ("games", "Games"), ("styles", "Styles"), ("method", "Method")]
+AVG_TEAM = {"nfl": "an average NFL team", "cfb": "an average FBS team"}
 
 
 def nav(league: str) -> str:
-    return "\n".join(f'        <a href="#/{k}" data-route="{k}">{v}</a>' for k, v in NAV)
+    rename = {"playoffs": "CFP"} if league in COLLEGE_LEAGUES else {}
+    return "\n".join(f'        <a href="#/{k}" data-route="{k}">{rename.get(k, v)}</a>' for k, v in NAV)
 
 
 def switcher(league: str) -> str:
@@ -151,9 +157,10 @@ def league_page(league: str, S: dict | None = None) -> str:
     from .share import summary
     L = LEAGUES[league]
     S = S or summary(league)
-    title = f"{L['name']} power ratings, forecasts and playoff odds · hike2vec"
+    title = (f"{L['name']} power ratings, forecasts and playoff odds · hike2vec" if league in PRO_LEAGUES else
+             "College football power ratings, forecasts and CFP odds · hike2vec")
     has_img = (SITE_ROOT / league / "share.png").exists()
-    alt = (f"hike2vec {L['name']} power ratings" + (f", updated {S['updated']}" if S.get("updated") else "")
+    alt = (f"hike2vec {L['name'] if league in PRO_LEAGUES else 'college football'} power ratings" + (f", updated {S['updated']}" if S.get("updated") else "")
            + (f". {S['headline']}." if S.get("headline") else "")
            + (" Top 5: " + ", ".join(t["team"] for t in S["top"]) + "." if S.get("top") else ""))
     return head(title=title, desc=S["desc"], path=f"{league}/", root="../", img=f"{league}/share.png" if has_img else None,
@@ -200,10 +207,10 @@ def crawl_summary(league: str, S: dict) -> str:
         f"<td>{f(t.get('off'))}</td><td>{f(t.get('def'))}</td><td>{e(t.get('qb') or '')}</td><td>{sg(t.get('sos'))}</td></tr>"
         for t in sorted(r["teams"], key=lambda t: t["rank"]))
     return f"""<section class="crawl">
-    <h1>{L['name']} power ratings</h1>
+    <h1>{L['name'] if league in PRO_LEAGUES else 'College football'} power ratings</h1>
     <p>{e(S.get("desc", ""))}</p>
-    <p>Updated {e(str(r.get("updated", "")))}. Power is how many points a team would beat an average NFL team by on a neutral field (0 = average). Offense and defense are opponent-adjusted points scored and allowed per game. QB is the expected starter for the next game. SOS is the average Power of the opponents faced.</p>
-    <table><thead><tr><th>Rank</th><th>Team</th><th>Division</th><th>W-L</th><th>Power</th><th>Offense</th><th>Defense</th><th>QB</th><th>SOS</th></tr></thead>
+    <p>Updated {e(str(r.get("updated", "")))}. Power is how many points a team would beat {AVG_TEAM[league]} by on a neutral field (0 = average). Offense and defense are opponent-adjusted points scored and allowed per game. QB is the expected starter for the next game. SOS is the average Power of the opponents faced.</p>
+    <table><thead><tr><th>Rank</th><th>Team</th><th>{"Division" if league in PRO_LEAGUES else "Conference"}</th><th>W-L</th><th>Power</th><th>Offense</th><th>Defense</th><th>QB</th><th>SOS</th></tr></thead>
     <tbody>{rows}</tbody></table>
     <p>Data: <a href="data/ratings.json">ratings.json</a>. Method: <a href="#/method">how it works</a>.</p>
   </section>"""
@@ -241,10 +248,11 @@ def chooser_page(summaries: dict | None = None) -> str:
           <span class="top5" id="top-{lg}">{_top5_html(summaries.get(lg, {}))}</span>
           <span class="go">Open {L['name']} →</span>
         </a>"""
-    cards = ('\n      <div class="group"><h2 class="choices-head">Pro</h2><div class="group-cards">'
-             + "".join(card(lg) for lg in LEAGUES) + "\n      </div></div>")
+    group = lambda title, lgs: (f'\n      <div class="group"><h2 class="choices-head">{title}</h2><div class="group-cards">'  # noqa: E731
+                                + "".join(card(lg) for lg in lgs) + "\n      </div></div>")
+    cards = group("Pro", PRO_LEAGUES) + group("College", COLLEGE_LEAGUES)
     H = summaries.get("home", {})
-    alt = "hike2vec: football ratings and forecasts for the NFL" + "".join(
+    alt = "hike2vec: football ratings and forecasts for the NFL and college football" + "".join(
         f". {LEAGUES[lg]['name']} top 3: " + ", ".join(t["team"] for t in summaries[lg]["top"][:3])
         for lg in LEAGUES if summaries.get(lg, {}).get("top"))
     first = next(iter(LEAGUES))
@@ -257,9 +265,9 @@ def chooser_page(summaries: dict | None = None) -> str:
     <section class="choose-hero">
       {brand.mark("hero-mark")}
       <h1>Football ratings and forecasts</h1>
-      <p class="sub">Every NFL team gets a new rating soon after each of its games ends. Every play since 2008 is scored in expected points, and the same models forecast games, value quarterbacks and skill players, and play out the rest of the season for playoff odds. All of it runs on free public data. Each forecast uses only what was known before kickoff, and the models are graded on seasons they never saw.</p>
+      <p class="sub">Every NFL team and every Division I college team gets a new rating soon after each of its games ends. Every play since 2008 is scored in expected points, and the same models forecast games, value quarterbacks and skill players, and play out the rest of the season for playoff odds. All of it runs on free public data. Each forecast uses only what was known before kickoff, and the models are graded on seasons they never saw.</p>
     </section>
-    <section class="choices" style="grid-template-columns:1fr">{cards}
+    <section class="choices">{cards}
     </section>
     <section class="how" aria-labelledby="how-head">
       <h2 class="choices-head" id="how-head">How it works</h2>
@@ -318,8 +326,9 @@ def write_crawl_files(summaries: dict):
     (SITE_ROOT / "sitemap.xml").write_text('<?xml version="1.0" encoding="UTF-8"?>\n'
                                            f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n{urls}</urlset>\n')
     lines = ["# hike2vec", "",
-             "> Daily NFL power ratings, game forecasts, quarterback and player values, team style identities and playoff "
-             "odds, built only from free public data (ESPN). Every forecast uses only what was known before kickoff, and "
+             "> Daily NFL and Division I college football power ratings, game forecasts, quarterback and player values, team "
+             "style identities, and playoff odds (the NFL playoffs and the College Football Playoff), built only from free public "
+             "data (ESPN). Every forecast uses only what was known before kickoff, and "
              "the models are graded on seasons they never saw, against closing betting lines.",
              "", "## Leagues", ""]
     for lg, L in LEAGUES.items():
@@ -333,8 +342,9 @@ def write_crawl_files(summaries: dict):
                      f"play, expected starting QB, SOS, playoff odds), [players]({base}/players.json), [games]({base}/games.json) "
                      f"(forecasts and results), [playoffs]({base}/playoffs.json), [backtest]({base}/backtest.json)")
     lines += ["", "## Definitions", "",
-              "- Power: points better than an average NFL team on a neutral field (0 = average), from a blend of a linear game "
-              "model and a small neural network, averaged over a round robin against every other team.",
+              "- Power: points better than an average team on a neutral field (0 = average; an average NFL team, or an average "
+              "FBS team in college), from a blend of a linear game model and a small neural network, averaged over a round "
+              "robin against every team in that reference group.",
               "- EPA: expected points added, the change in expected points across a play.",
               "- SOS: the average Power of the opponents a team has faced.",
               "- Win probabilities: P(win) = Φ(predicted margin / σ).", "",

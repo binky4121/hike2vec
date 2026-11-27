@@ -9,7 +9,11 @@
   const tip = $("#tooltip");
   const cache = {};
   const LEAGUE = document.body.dataset.league || "nfl";
-  const LG = "NFL";
+  const CFB = LEAGUE === "cfb";                       // Division I college football: FBS + FCS, CFP instead of NFL playoffs
+  const LG = CFB ? "College football" : "NFL";
+  const AVG = CFB ? "an average FBS team" : "an average NFL team";
+  const REG_WEEKS = CFB ? 16 : 18;
+  const TITLE = CFB ? "national title" : "Super Bowl";
 
   // ---------------------------------------------------------------- utils
   async function get(name, optional = false) {
@@ -119,6 +123,17 @@
     return `<span class="qbline">${esc(t.qb)} ${chip}</span>`;
   };
 
+  // conference / division filter: AFC, NFC and the divisions; or FBS, FCS and the college conferences
+  const confSelect = (id, cur, teams) => {
+    const top = CFB ? ["FBS", "FCS"] : ["AFC", "NFC"];
+    const sub = (lvl) => [...new Set(teams.filter((t) => !lvl || t.conf === lvl).map((t) => t.div))].filter(Boolean).sort();
+    const opt = (v, l = v) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(l)}</option>`;
+    const groups = CFB ? top.map((lvl) => `<optgroup label="${lvl} conferences">${sub(lvl).map((d) => opt(`${lvl}:${d}`, d)).join("")}</optgroup>`).join("")
+      : sub().map((d) => opt(d)).join("");
+    return `<select id="${id}" aria-label="${CFB ? "Level or conference" : "Conference or division"}">${opt("", "All teams")}${top.map((c) => opt(c, CFB ? `All ${c}` : c)).join("")}${groups}</select>`;
+  };
+  const inConf = (t, c) => !c || t.conf === c || t.div === c || (c.includes(":") && `${t.conf}:${t.div}` === c);
+
   // ---------------------------------------------------------------- theme & router
   const root = document.documentElement;
   try { const t = localStorage.getItem("hike2vec-theme"); if (t) root.dataset.theme = t; } catch (e) { /* storage blocked */ }
@@ -138,7 +153,7 @@
     const params = new URLSearchParams(query || "");
     $$("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.route === (NAV[name] || name)));
     const fn = routes[name] || viewRatings;
-    const sec = { ratings: "Ratings", players: "Players", playoffs: "Playoffs", matchup: "Matchup Lab", games: "Games", styles: "Styles", method: "Method" }[name];
+    const sec = { ratings: "Ratings", players: "Players", playoffs: CFB ? "CFP" : "Playoffs", matchup: "Matchup Lab", games: "Games", styles: "Styles", method: "Method" }[name];
     document.title = [name === "team" && arg ? decodeURIComponent(arg).replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()) : sec, LG, "hike2vec"].filter(Boolean).join(" · ");
     app.innerHTML = `<div class="loading">${art("mark")}<span>Loading…</span></div>`;
     try {
@@ -153,17 +168,21 @@
   window.addEventListener("hashchange", route);
 
   // ================================================================ RATINGS
-  const R = { sort: "rank", dir: 1, view: "core", conf: "", q: "" };
+  const R = { sort: "rank", dir: 1, view: "core", conf: CFB ? "FBS" : "", q: "" };
   const RVIEWS = {
-    core: [["power", "Power", 1, false, "Points better than an average NFL team on a neutral field", true], ["off", "Off", 1, false, "Adjusted points scored per game"],
+    core: [["power", "Power", 1, false, `Points better than ${AVG} on a neutral field`, true], ["off", "Off", 1, false, "Adjusted points scored per game"],
       ["def", "Def", 1, true, "Adjusted points allowed per game (lower is better)"], ["epa_o", "EPA/play O", 3, false, "Offensive EPA per play vs average, opponent-adjusted", true],
       ["epa_d", "EPA/play D", 3, true, "EPA per play allowed vs average, opponent-adjusted (lower is better)", true], ["sos", "SOS", 1, false, "Average Power of opponents faced", true]],
     offense: [["off", "Pts/g", 1, false, "Adjusted points scored per game"], ["epa_o", "EPA/play", 3, false, "", true], ["pass_o", "Pass EPA", 3, false, "EPA per dropback", true],
       ["rush_o", "Run EPA", 3, false, "EPA per designed run", true], ["sr_o", "Success", 3, false, "Share of plays with positive EPA vs average", true]],
     defense: [["def", "Pts/g", 1, true, "Adjusted points allowed per game"], ["epa_d", "EPA/play", 3, true, "", true], ["pass_d", "Pass EPA", 3, true, "EPA per dropback allowed", true],
       ["rush_d", "Run EPA", 3, true, "EPA per run allowed", true], ["sr_d", "Success", 3, true, "Opponent success rate vs average", true]],
-    outlook: [["proj_w", "Proj. W", 1, false, "Projected regular-season wins"], ["p_playoffs", "Playoffs", "p", false], ["p_div", "Division", "p", false],
-      ["p_bye", "1 seed", "p", false, "Top seed (the only bye)"], ["p_sb", "Super Bowl", "p", false, "Reach the Super Bowl"], ["p_champ", "Win it", "p", false]],
+    outlook: CFB
+      ? [["rank_cfp", "CFP rank", "r", true, "The committee's latest ranking"], ["proj_w", "Proj. W", 1, false, "Projected wins before bowls, conference title game included"],
+        ["p_div", "Conf. title", "p", false, "Win the conference"], ["p_playoffs", "CFP", "p", false, "Make the 12-team College Football Playoff"],
+        ["p_bye", "Bye", "p", false, "A top-four seed"], ["p_sb", "Title game", "p", false, "Reach the national championship game"], ["p_champ", "Win it", "p", false]]
+      : [["proj_w", "Proj. W", 1, false, "Projected regular-season wins"], ["p_playoffs", "Playoffs", "p", false], ["p_div", "Division", "p", false],
+        ["p_bye", "1 seed", "p", false, "Top seed (the only bye)"], ["p_sb", "Super Bowl", "p", false, "Reach the Super Bowl"], ["p_champ", "Win it", "p", false]],
   };
   async function viewRatings() {
     await style();
@@ -172,13 +191,12 @@
     if (STYLE) views.push(["identity", "Identity"]);
     app.innerHTML = `
       <div class="page-head"><div>
-        <h1>NFL Power Ratings</h1>
-        <p class="sub">${r.season} season · ${esc(r.label)} · updated ${esc(r.updated)}. <b>Power</b> is how many points a team would beat an average ${LG} team by on a neutral field (0 = average), from the game model: a linear model blended with a small neural network, fed opponent-adjusted points and EPA, Elo, a dynamic rating, and the expected starting quarterback.</p>
+        <h1>${CFB ? "College Football" : "NFL"} Power Ratings</h1>
+        <p class="sub">${r.season} season · ${esc(r.label)} · updated ${esc(r.updated)}. <b>Power</b> is how many points a team would beat ${AVG} by on a neutral field (0 = average), from the game model: a linear model blended with a small neural network, fed opponent-adjusted points and EPA, Elo, a dynamic rating, and the expected starting quarterback.${CFB ? " Every Division I team is rated, FBS and FCS, on one scale." : ""}</p>
       </div>${art("vector")}</div>
       <div class="controls">
         <input type="search" id="q" placeholder="Search teams…" value="${esc(R.q)}" style="width:200px" aria-label="Search teams">
-        <select id="conf" aria-label="Conference or division"><option value="">All teams</option>${["AFC", "NFC"].map((c) => `<option ${c === R.conf ? "selected" : ""}>${c}</option>`).join("")}
-          ${[...new Set(r.teams.map((t) => t.div))].sort().map((d) => `<option ${d === R.conf ? "selected" : ""}>${esc(d)}</option>`).join("")}</select>
+        ${confSelect("conf", R.conf, r.teams)}
         ${seg("view", views, R.view)}
       </div>
       <div class="card flush tbl-wrap"><table id="tbl" class="ratings-table"></table></div>
@@ -191,11 +209,11 @@
   function drawRatings() {
     const all = RATINGS.teams;
     const q = R.q.toLowerCase();
-    const rows = all.filter((t) => (!R.conf || t.conf === R.conf || t.div === R.conf) && (!q || (t.name + " " + t.abbr).toLowerCase().includes(q)));
+    const rows = all.filter((t) => inConf(t, R.conf) && (!q || (t.name + " " + t.abbr).toLowerCase().includes(q)));
     const cols = [
       { k: "rank", label: "#", cls: "rankcol", asc: true, fmt: (t) => `${t.rank}${isNum(t.trend) && Math.abs(t.trend) >= 0.5 ? `<span class="mv ${t.trend > 0 ? "up" : "dn"}" title="Power change this week">${t.trend > 0 ? "▲" : "▼"}${Math.abs(t.trend).toFixed(1)}</span>` : ""}` },
       { k: "team", label: "Team", cls: "l", asc: true, fmt: (t) => teamLink(t.team, t) },
-      { k: "div", label: "Div", cls: "l hide-sm faint", asc: true },
+      { k: "div", label: CFB ? "Conf" : "Div", cls: "l hide-sm faint", asc: true },
       { k: "w", label: "W-L", fmt: (t) => `<span class="faint">${rec(t)}</span>`, val: (t) => t.w - t.l },
     ];
     if (R.view === "identity") {
@@ -206,7 +224,7 @@
     } else {
       RVIEWS[R.view].forEach(([k, label, d, inv, title, signed]) => {
         const dist = all.map((t) => t[k]).filter(isNum);
-        cols.push({ k, label, title, asc: inv, fmt: (t) => k === "power" ? `<b>${sgn(t[k])}</b>` : d === "p" ? `<span class="heat" style="${heat(pctRank(dist, t[k]))}">${pct(t[k])}</span>`
+        cols.push({ k, label, title, asc: inv, val: d === "r" ? (t) => t[k] ?? 99 : undefined, fmt: (t) => k === "power" ? `<b>${sgn(t[k])}</b>` : d === "r" ? (isNum(t[k]) ? `<b>${t[k]}</b>` : `<span class="faint">–</span>`) : d === "p" ? `<span class="heat" style="${heat(pctRank(dist, t[k]))}">${pct(t[k])}</span>`
           : `<span class="heat" style="${heat(pctRank(dist, t[k]), inv)}">${signed ? sgn(t[k], d) : fmt(t[k], d)}</span>` });
       });
       if (R.view === "core") cols.push({ k: "qb", label: "QB", cls: "l hide-sm", asc: true, fmt: qbChip });
@@ -296,7 +314,9 @@
       stat("Power", sgn(t.power), `#${t.rank} · pts vs avg team`), stat("Adj. offense", fmt(t.off), `#${rk("off")} · pts/game`),
       stat("Adj. defense", fmt(t.def), `#${rk("def", true)} · pts/game allowed`), stat("EPA/play, offense", sgn(t.epa_o, 3), `#${rk("epa_o")}`),
       stat("EPA/play, defense", sgn(t.epa_d, 3), `#${rk("epa_d", true)} · lower is better`), stat("Schedule", sgn(t.sos), `#${rk("sos")} hardest`),
-      stat("Projected wins", fmt(t.proj_w), `${rec(t)} now`), stat("Playoffs", pct(t.p_playoffs), `Super Bowl ${pct(t.p_sb)} · win ${pct(t.p_champ, 1)}`),
+      stat("Projected wins", isNum(t.proj_w) ? fmt(t.proj_w) : "–", `${rec(t)} now`),
+      CFB ? stat("CFP", t.conf === "FBS" ? pct(t.p_playoffs) : "–", t.conf === "FBS" ? `title game ${pct(t.p_sb)} · win ${pct(t.p_champ, 1)}` : "FCS teams aren't eligible")
+        : stat("Playoffs", pct(t.p_playoffs), `Super Bowl ${pct(t.p_sb)} · win ${pct(t.p_champ, 1)}`),
     ].join("");
     const qbNote = t.qb ? `<div class="notice"><b>Quarterback:</b> ${esc(t.qb)} is the expected starter${t.qb_changed && t.qb_usual ? ` (${esc(t.qb_usual)} is listed ${esc(t.qb_usual_status || "out")})` : ""}. His value is ${sgn(t.qb_val, 3)} EPA per dropback vs an average starter${Math.abs(t.qb_pts || 0) >= 0.3 ? `, ${sgn(t.qb_pts)} points per game vs the team's recent starters` : ""}.</div>` : "";
     const sched = d.schedule.map((g) => gameLine(g, name)).join("");
@@ -311,7 +331,7 @@
     app.innerHTML = `
       <div class="card" style="background:linear-gradient(120deg, color-mix(in srgb, ${color} 22%, var(--surface)), var(--surface) 55%)">
         <div class="team-hero">${logo(t, "lg")}<div class="meta"><h1>${esc(t.name)}</h1>
-          <div class="badges"><span class="pill acc">#${t.rank} Power</span><span class="pill">${esc(t.div)}</span><span class="pill">${rec(t)}</span>
+          <div class="badges"><span class="pill acc">#${t.rank} Power</span>${isNum(t.rank_cfp) ? `<span class="pill acc">CFP #${t.rank_cfp}</span>` : ""}<span class="pill">${esc(CFB ? `${t.div} · ${t.conf}` : t.div)}</span><span class="pill">${rec(t)}</span>
           ${isNum(t.off_arch) && STYLE ? `<span class="tag o">${esc(arch("offense", t.off_arch).name)}</span><span class="tag d">${esc(arch("defense", t.def_arch).name)}</span>` : ""}</div></div>
           <a href="#/matchup?a=${encodeURIComponent(name)}">Open in Matchup Lab →</a></div>
       </div>
@@ -329,8 +349,8 @@
         <div class="card flush"><div style="padding:16px 20px 6px"><h2>Seasons</h2><p class="note" style="margin-top:-4px">Net = adjusted points per game (offense minus defense) at the end of each season.</p></div>
           <div class="tbl-wrap"><table><thead><tr><th class="l nosort">Season</th><th class="nosort">W-L</th><th class="nosort">Net</th><th class="nosort hide-sm">EPA net</th><th class="l nosort">Postseason</th></tr></thead><tbody>${hist}</tbody></table></div></div>
       </div>
-      ${inj ? `<div class="section card"><h2>Injury report</h2><ul class="clean arrow">${inj}</ul><p class="note">From ESPN. Only the quarterback's status changes the forecast.</p></div>` : ""}`;
-    lineChart($("#hist"), d.power.map(([w, p]) => ({ x: w <= 18 ? `Wk ${w}` : "Now", y: p })), color, "Power");
+      ${inj ? `<div class="section card"><h2>${CFB ? "Availability report" : "Injury report"}</h2><ul class="clean arrow">${inj}</ul><p class="note">From ESPN. Only the quarterback's status changes the forecast.</p></div>` : ""}`;
+    lineChart($("#hist"), d.power.map(([w, p]) => ({ x: w <= REG_WEEKS ? `Wk ${w}` : "Now", y: p })), color, "Power");
   }
 
   // ================================================================ PLAYERS
@@ -413,8 +433,44 @@
 
   // ================================================================ PLAYOFFS
   const SEEDC = ["#1c5cab", "#2a78d6", "#5598e6", "#86b6ef", "#e79a70", "#eb6834", "#c4521f"];
+  const SEEDC12 = ["#163f78", "#1c5cab", "#2a78d6", "#5598e6", "#86b6ef", "#a9cbf4", "#c3dbf7", "#dbe9fa", "#f3c7ae", "#e79a70", "#eb6834", "#c4521f"];
+  async function viewCFP(d, params) {
+    const by = params.get("by") || "top";
+    const T = Object.fromEntries(d.teams.map((t) => [t.team, t]));
+    const header = `<tr><th class="l nosort">Team</th><th class="nosort l hide-sm">Conf</th><th class="nosort">W-L</th><th class="nosort" title="The committee's latest ranking">CFP</th>
+      <th class="nosort" title="Projected wins before bowls, conference title game included (10th to 90th percentile)">Proj. W</th><th class="nosort l hide-sm">Seed odds</th>
+      <th class="nosort" title="Win the conference">Conf.</th><th class="nosort">Playoff</th><th class="nosort hide-sm" title="A top-four seed">Bye</th><th class="nosort hide-sm" title="Reach the quarterfinals">QF</th>
+      <th class="nosort hide-sm" title="Reach the semifinals">SF</th><th class="nosort" title="Reach the title game">Final</th><th class="nosort">Win</th></tr>`;
+    const row = (t) => `<tr><td class="l">${teamLink(t.team)}</td><td class="l hide-sm faint small">${esc(t.conf || "")}</td><td class="faint">${rec(t)}</td><td>${isNum(t.rank_cfp) ? t.rank_cfp : `<span class="faint">–</span>`}</td>
+      <td class="num">${fmt(t.proj_w)} <span class="faint small">${t.w_lo}–${t.w_hi}</span></td>
+      <td class="l hide-sm"><div class="seedbar" title="${t.seeds.map((p, i) => `${i + 1}: ${pct(p)}`).join(" · ")}">${t.seeds.map((p, i) => `<i style="width:${p * 100}%;background:${SEEDC12[i]}"></i>`).join("")}</div></td>
+      ${["p_conf", "p_cfp", "p_bye", "p_qf", "p_sf", "p_final", "p_champ"].map((k, i) => `<td class="num ${[2, 3, 4].includes(i) ? "hide-sm" : ""}"><span class="heat" style="${heat(t[k] > 0 ? 0.5 + t[k] / 2 : null)}">${pct(t[k], k === "p_champ" ? 1 : 0)}</span></td>`).join("")}</tr>`;
+    const sortT = (a, b) => b.p_cfp - a.p_cfp || b.p_conf - a.p_conf || b.power - a.power;
+    let tables;
+    if (by === "conf") {
+      const confs = [...new Set(d.teams.map((t) => t.conf))].sort((a, b) => (a === "Independent") - (b === "Independent") || a.localeCompare(b));
+      tables = confs.map((c) => `<div class="section card flush"><div style="padding:14px 20px 4px"><h2>${esc(c)}</h2></div><div class="tbl-wrap"><table>${header}<tbody>${d.teams.filter((t) => t.conf === c).sort(sortT).map(row).join("")}</tbody></table></div></div>`).join("");
+    } else {
+      const top = d.teams.slice().sort(sortT).filter((t, i) => i < 25 || t.p_cfp >= 0.005);
+      tables = `<div class="section card flush"><div style="padding:14px 20px 4px"><h2>Contenders</h2></div><div class="tbl-wrap"><table>${header}<tbody>${top.map(row).join("")}</tbody></table></div></div>`;
+    }
+    const seedRow = (n, i) => `<div class="seedrow"><span class="seed">${i + 1}</span><span>${teamLink(n)}</span><span class="faint small">${T[n] ? rec(T[n]) : ""}${T[n] && isNum(T[n].rank_cfp) ? ` · CFP #${T[n].rank_cfp}` : ""}${i < 4 ? " · bye" : i < 8 ? " · hosts" : ""}</span></div>`;
+    const today = `<div class="grid g2"><div class="card"><h2>Seeds 1–6</h2><div class="seedlist">${d.today.slice(0, 6).map(seedRow).join("")}</div></div>
+      <div class="card"><h2>Seeds 7–12</h2><div class="seedlist">${d.today.slice(6).map((n, i) => seedRow(n, i + 6)).join("")}</div></div></div>`;
+    const post = d.post.length ? `<div class="section card"><h2>Playoff games</h2><div class="tbl-wrap"><table><tbody>${d.post.map((g) => `<tr><td class="l faint">${esc(g.round.replace("CFP ", ""))}</td><td class="l">${TEAMS[g.away] ? teamLink(g.away) : esc(g.away || "TBD")}</td><td>${isNum(g.away_pts) ? `${g.away_pts}-${g.home_pts}` : "vs"}</td><td class="l">${TEAMS[g.home] ? teamLink(g.home) : esc(g.home || "TBD")}</td><td class="faint small hide-sm">${esc((g.note || "").replace(/^College Football Playoff /, ""))}</td><td class="faint">${dateFmt(g.date)}</td></tr>`).join("")}</tbody></table></div></div>` : "";
+    app.innerHTML = `
+      <div class="page-head"><div><h1>College Football Playoff odds</h1>
+        <p class="sub">${d.season} season, ${d.n_sims.toLocaleString()} simulations. The rest of the FBS season is played out game by game with the game model, conference title games included, and each simulated season also shifts every team's strength by a random amount sized by how sure the ratings are. The committee is stood in for by a resume score: Power minus ${fmt(d.loss_pts, 2)} points per loss, the penalty that best matches ${d.ranking ? `the committee's latest ranking (${esc(d.ranking)})` : "how committees have ranked teams"}. The five best conference champions get in, the next seven best teams fill the field, seeding is straight, and the top four get byes. ${d.official ? "The bracket below is the real one." : ""}</p></div>${art("arc")}</div>
+      <div class="controls">${seg("by", [["top", "Contenders"], ["conf", "By conference"]], by)}</div>
+      ${post}
+      <div class="section"><h3>${d.official ? "The field" : "If the season ended today"}</h3>${today}</div>
+      ${tables}
+      <p class="note">Seed odds: darkest blue = the top seeds (byes), lighter blue = first-round hosts (5–8), orange = 9–12. Conf. = wins the conference (the title game where there is one). FCS teams play their own playoff, which isn't simulated here.</p>`;
+    onSeg("by", (v) => { location.hash = `#/playoffs?by=${v}`; });
+  }
   async function viewPlayoffs(_, params) {
     const d = await get("playoffs.json");
+    if (d.format === "cfp") return viewCFP(d, params);
     const by = params.get("by") || "conf";
     const T = Object.fromEntries(d.teams.map((t) => [t.team, t]));
     const header = `<tr><th class="l nosort">Team</th><th class="nosort">W-L</th><th class="nosort" title="Projected regular-season wins (10th to 90th percentile)">Proj. W</th><th class="nosort l hide-sm">Seed odds</th>
@@ -506,9 +562,9 @@
     const st = { a: TEAMS[params.get("a")] ? params.get("a") : top[0].team, b: TEAMS[params.get("b")] ? params.get("b") : top[1].team, site: params.get("site") || "a", po: params.get("po") === "1" ? 1 : 0 };
     if (st.a === st.b) st.b = top.find((t) => t.team !== st.a).team;
     app.innerHTML = `
-      <div class="page-head"><div><h1>Matchup Lab</h1><p class="sub">Any two teams, at either stadium or a neutral site, with the live game model running in your browser: each team's current ratings, its expected starting quarterback, rest, and travel.</p></div>${art("neural")}</div>
+      <div class="page-head"><div><h1>Matchup Lab</h1><p class="sub">Any two teams${CFB ? " in Division I" : ""}, at either stadium or a neutral site, with the live game model running in your browser: each team's current ratings, its expected starting quarterback, rest, and travel.</p></div>${art("neural")}</div>
       <div class="card"><div class="lab-pick"><div><label>Team A</label><div class="combo" id="ca"></div></div><div class="vs-mid">vs</div><div><label>Team B</label><div class="combo" id="cb"></div></div></div>
-        <div class="controls" style="margin:14px 0 0">${seg("site", [["a", "A at home"], ["n", "Neutral"], ["b", "B at home"]], st.site)}${seg("po", [["0", "Regular season"], ["1", "Playoffs"]], String(st.po))}</div></div>
+        <div class="controls" style="margin:14px 0 0">${seg("site", [["a", "A at home"], ["n", "Neutral"], ["b", "B at home"]], st.site)}${seg("po", [["0", "Regular season"], ["1", CFB ? "Postseason" : "Playoffs"]], String(st.po))}</div></div>
       <div id="mres"></div>`;
     const go = () => { history.replaceState(null, "", `#/matchup?a=${encodeURIComponent(st.a)}&b=${encodeURIComponent(st.b)}&site=${st.site}&po=${st.po}`); renderMatchup(st); };
     combo($("#ca"), names, st.a, (v) => { st.a = v; go(); });
@@ -540,9 +596,13 @@
   }
 
   // ================================================================ GAMES
+  const GF = { conf: CFB ? "FBS" : "" };
   async function viewGames(_, params) {
-    const d = await get("games.json");
-    const s = d.summary || {};
+    const d0 = await get("games.json");
+    const s = d0.summary || {};
+    // college: show the games of one level or conference (either team in it)
+    const keep = (g) => !GF.conf || inConf(TEAMS[g.home] || {}, GF.conf) || inConf(TEAMS[g.away] || {}, GF.conf);
+    const d = { ...d0, upcoming: d0.upcoming.filter(keep), results: d0.results.filter(keep) };
     // finals from today stay on the board (with the score) until the day rolls over; they also go to the results list
     const today = boardDay();
     const finals = d.results.filter((g) => !isNaN(new Date(g.date)) && dayKey(new Date(g.date)) === today).map((g) => ({ ...g, final: true }));
@@ -560,7 +620,7 @@
       const foot = fin
         ? `<span class="small muted">Pre-game: ${esc(fav)} ${pct(Math.max(g.p_home, 1 - g.p_home))} · ${won ? `<span class="${hit ? "pos" : "neg"}">${hit ? "✓ called it" : "✗ missed"}</span>` : "tie"}</span>`
         : `<span class="small muted">Model: ${esc(fav)} ${sgn(Math.abs(g.margin))} · ${Math.round(g.pts_away)}–${Math.round(g.pts_home)}</span>`;
-      return `<div class="game${fin ? " final" : ""}"><div class="g-meta"><span class="small faint ellip">${dateFmt(g.date)} · <span class="g-time">${timeFmt(g.date)}</span>${g.neutral ? ` · ${esc(g.city || "neutral")}` : ""}</span>${fin ? `<span class="pill final-pill">Final${g.ot ? "/OT" : ""}</span>` : line}</div>
+      return `<div class="game${fin ? " final" : ""}"><div class="g-meta"><span class="small faint ellip" title="${esc(g.note || "")}">${g.note ? `${esc(g.note.replace(/ Presented by.*| presented by.*/, ""))} · ` : ""}${dateFmt(g.date)} · <span class="g-time">${timeFmt(g.date)}</span>${g.neutral ? ` · ${esc(g.city || "neutral")}` : ""}</span>${fin ? `<span class="pill final-pill">Final${g.ot ? "/OT" : ""}</span>` : line}</div>
         ${tr(g.away, 1 - g.p_home, g.away_pts, g.qb_away)}${tr(g.home, g.p_home, g.home_pts, g.qb_home)}
         <div class="prob"><i style="width:${(1 - g.p_home) * 100}%"></i><i style="width:${g.p_home * 100}%"></i></div>
         <div class="g-foot">${foot}<a class="small" href="#/matchup?a=${encodeURIComponent(g.home)}&b=${encodeURIComponent(g.away)}&site=${g.neutral ? "n" : "a"}&po=${g.stype === 3 ? 1 : 0}">lab →</a></div></div>`;
@@ -583,36 +643,39 @@
         <div class="tile"><span class="k">Log loss</span><span class="v num">${fmt(s.log_loss, 3)}</span><span class="r">lower is better; coin flip 0.693</span></div>
         <div class="tile"><span class="k">Avg. miss</span><span class="v num">${fmt(s.mae)}</span><span class="r">points on the margin</span></div>
         ${ln ? `<div class="tile"><span class="k">vs closing line</span><span class="v num">${fmt(ln.model, 3)} / ${fmt(ln.line, 3)}</span><span class="r">model / line log loss, ${ln.n} games · ATS ${pct(ln.ats)}</span></div>` : ""}</div>` : ""}
-      <p class="note">Kickoff times are in your time zone${tzName ? ` (${esc(tzName)})` : ""}. Today's finals stay on the schedule with the score until the day is over.</p>
+      ${CFB ? `<div class="controls">${confSelect("gconf", GF.conf, RATINGS.teams)}</div>` : ""}
+      <p class="note">Kickoff times are in your time zone${tzName ? ` (${esc(tzName)})` : ""}. Today's finals stay on the schedule with the score until the day is over.${CFB ? " The tiles above grade every Division I game." : ""}</p>
       ${up || `<div class="section card">No games scheduled.</div>`}
       <div class="section"><h2>Results</h2><p class="note" style="margin-top:-4px">✓/✗ = the model's pick before kickoff, with its probability for the winner. Forecasts the site stored before kickoff are used where they exist; earlier games use the season-ahead model (trained only on past seasons).</p>${res}</div>`;
+    if (CFB) $("#gconf").addEventListener("change", (e) => { GF.conf = e.target.value; viewGames(_, params); });
   }
 
   // ================================================================ STYLES
-  const SS = { blk: "offense", x: 0, y: 1, season: null };
+  const SS = { blk: "offense", x: 0, y: 1, season: null, conf: CFB ? "FBS" : "" };
   async function viewStyles() {
     await style();
     if (!STYLE) { app.innerHTML = `<div class="card">No style model yet.</div>`; return; }
     SS.season = SS.season || STYLE.current;
     const seasons = Object.keys(STYLE.seasons).map(Number).sort((a, b) => b - a);
     app.innerHTML = `
-      <div class="page-head"><div><h1>Team styles</h1><p class="sub">How a team plays, separate from how well. Each team-season gets a dozen tendencies per side of the ball from the play-by-play (how often it throws when the situation doesn't force it, how deep, how fast, from shotgun, on fourth down...), compared with the league that season. A factor analysis of every team-season since 2009 gives three named dimensions per side, and k-means gives five archetypes.</p></div>${art("latent")}</div>
+      <div class="page-head"><div><h1>Team styles</h1><p class="sub">How a team plays, separate from how well. ${CFB ? "Each team-season gets seven or eight tendencies per side of the ball from the play-by-play (how often it throws when the situation doesn't force it, how fast, how often it goes for it on fourth down, how often it converts third downs...), compared with all of Division I that season. College play-by-play doesn't record shotgun, huddles, pass depth, or run direction, so those are left out." : "Each team-season gets a dozen tendencies per side of the ball from the play-by-play (how often it throws when the situation doesn't force it, how deep, how fast, from shotgun, on fourth down...), compared with the league that season."} A factor analysis of every team-season since 2009 gives three named dimensions per side, and k-means gives five archetypes.</p></div>${art("latent")}</div>
       <div class="controls">${seg("blk", [["offense", "Offense"], ["defense", "Defense"]], SS.blk)}
         <select id="ss" aria-label="Season">${seasons.map((s) => `<option ${s === SS.season ? "selected" : ""}>${s}</option>`).join("")}</select>
-        <select id="sx" aria-label="X axis"></select><select id="sy" aria-label="Y axis"></select></div>
+        <select id="sx" aria-label="X axis"></select><select id="sy" aria-label="Y axis"></select>${CFB ? confSelect("sconf", SS.conf, RATINGS.teams) : ""}</div>
       <div class="grid g2 top"><div class="card"><div class="map-wrap" id="map"></div></div><div id="archs"></div></div>
       <div class="section grid g3" id="dims"></div>`;
     onSeg("blk", (v) => { SS.blk = v; drawStyles(); });
     $("#ss").addEventListener("change", (e) => { SS.season = Number(e.target.value); drawStyles(); });
     $("#sx").addEventListener("change", (e) => { SS.x = Number(e.target.value); drawStyles(); });
     $("#sy").addEventListener("change", (e) => { SS.y = Number(e.target.value); drawStyles(); });
+    if (CFB) $("#sconf").addEventListener("change", (e) => { SS.conf = e.target.value; drawStyles(); });
     drawStyles();
   }
   function drawStyles() {
     const N = STYLE.names[SS.blk], key = SS.blk === "offense" ? "off" : "def", ak = SS.blk === "offense" ? "oa" : "da";
     const opts = (cur) => N.dims.map((d, i) => `<option value="${i}" ${i === cur ? "selected" : ""}>${esc(d.name)}</option>`).join("");
     $("#sx").innerHTML = opts(SS.x); $("#sy").innerHTML = opts(SS.y);
-    const rows = STYLE.seasons[SS.season] || [];
+    const rows = (STYLE.seasons[SS.season] || []).filter((r) => !SS.conf || (TEAMS[r.team] && inConf(TEAMS[r.team], SS.conf)));
     const W = 520, H = 420, P = 36, sc = (v) => Math.max(-3, Math.min(3, v));
     const X = (v) => P + ((sc(v) + 3) / 6) * (W - 2 * P), Y = (v) => H - P - ((sc(v) + 3) / 6) * (H - 2 * P);
     const cols = ["#2a78d6", "#eb6834", "#0c7a0c", "#8a3ffc", "#c98500"];
@@ -654,30 +717,35 @@
     app.innerHTML = `<div class="prose">
       <div class="page-head"><div><h1>Method</h1><p class="sub">How hike2vec rates teams, forecasts games, values players, and prices the playoffs, and how well it does on seasons it never saw.</p></div>${art("vector")}</div>
       <h2>Data</h2>
-      <p>Everything comes from ESPN's public API: every regular-season and playoff game since ${meta.first_season} (${meta.n_games.toLocaleString()} games), with box scores, play-by-play (down, distance, field position, clock, score, and the play text), the closing line where ESPN has one, rosters, depth charts, and the injury report. Preseason games and the Pro Bowl are skipped. Teams are keyed by nickname, and relocated teams (Rams, Chargers, Raiders) keep their history.</p>
+      ${CFB ? `<p>Everything comes from ESPN's public API: every game between two Division I teams, FBS or FCS, since ${meta.first_season} (${meta.n_games.toLocaleString()} games), with box scores, play-by-play (down, distance, field position, clock, score, and the play text), rosters, and depth charts where ESPN has them. Games against teams outside Division I are left out. Each season's level and conference come from ESPN's standings, so realignment is handled season by season. FBS play-by-play is nearly complete from 2008; FCS play-by-play fills in over the next few seasons, and games without it still count for points-based ratings.</p>`
+        : `<p>Everything comes from ESPN's public API: every regular-season and playoff game since ${meta.first_season} (${meta.n_games.toLocaleString()} games), with box scores, play-by-play (down, distance, field position, clock, score, and the play text), the closing line where ESPN has one, rosters, depth charts, and the injury report. Preseason games and the Pro Bowl are skipped. Teams are keyed by nickname, and relocated teams (Rams, Chargers, Raiders) keep their history.</p>`}
       <h2>Expected points</h2>
-      <p>Every play is scored in expected points (EP): the average value of the next score in the same half, from the offense's view, given the down, distance, field position, and time left. A gradient-boosted model learns it from every play since 2008. A first-and-10 at your own 25 is worth about one point; first-and-goal at the 2 is worth about six. EPA, expected points added, is the change in EP across a play, or the points scored on it minus the EP before it. A 5-yard gain on 3rd-and-4 is worth far more than the same gain on 3rd-and-12, and EPA knows the difference.</p>
+      <p>Every play is scored in expected points (EP): the average value of the next score in the same half, from the offense's view, given the down, distance, field position, and time left. A gradient-boosted model learns it from every play since 2008${CFB ? " (college gets its own model; overtime, which is untimed possessions from the 25, is left out)" : ""}. A first-and-10 at your own 25 is worth about one point; first-and-goal at the 2 is worth about six. EPA, expected points added, is the change in EP across a play, or the points scored on it minus the EP before it. A 5-yard gain on 3rd-and-4 is worth far more than the same gain on 3rd-and-12, and EPA knows the difference.</p>
       <p>Offense and defense rates count passes (dropbacks, including sacks and scrambles) and designed runs, minus kneel-downs, spikes, and plays wiped out by penalties. ESPN's running score has blips in older games, so each side's score is cleaned (scores never go down) before points are assigned to plays.</p>
       <h2>Ratings</h2>
-      <p>Each week, weighted ridge regressions solve for every team's offense and defense from that season's games so far, adjusted for opponent and home field: points per game, EPA per play, pass and run EPA, and success rate. The same fit at the end of each season becomes the prior for the next one. Two simpler ratings run alongside: Elo (the classic football version, with a margin-of-victory multiplier and a third of the way back to average between seasons) and a dynamic Kalman rating that drifts a little each week and a lot between seasons.</p>
+      <p>Each week, weighted ridge regressions solve for every team's offense and defense from that season's games so far, adjusted for opponent and home field: points per game, EPA per play, pass and run EPA, and success rate. The same fit at the end of each season becomes the prior for the next one. Two simpler ratings run alongside: Elo (the classic football version, with a margin-of-victory multiplier and a third of the way back to average between seasons) and a dynamic Kalman rating that drifts a little each week and a lot between seasons.${CFB ? " In college both start each team from the average of its level and regress toward it between seasons: an FBS team toward an average FBS team, an FCS team toward about 25 points worse." : ""}</p>
       <h2>Quarterbacks</h2>
-      <p>A quarterback's value is his EPA per dropback above that season's league average, shrunk toward a below-average prior until he has a few hundred dropbacks (most passers without a track record are backups or rookies). Last season counts 60 percent, the one before 36 percent. Before each game the model sees the starter's value and how it compares with the team's recent starters, because a team's ratings were built with its usual quarterback. For games not yet played, the starter is the latest one unless ESPN lists him out, then the depth chart. Leaving the quarterback out of the game model costs ${bt.ablation ? fmt(bt.ablation.delta, 4) : "about 0.008"} in log loss, the biggest single input after the ratings themselves.</p>
+      <p>A quarterback's value is his EPA per dropback above that season's league average, shrunk toward a below-average prior until he has a few hundred dropbacks (most passers without a track record are backups or rookies). Last season counts 60 percent, the one before 36 percent. Before each game the model sees the starter's value and how it compares with the team's recent starters, because a team's ratings were built with its usual quarterback. For games not yet played, the starter is the latest one unless ESPN lists him out, then the depth chart.${CFB ? " College has no league-wide injury report, so most of the time that's simply last week's starter." : ""} Leaving the quarterback out of the game model costs ${bt.ablation ? fmt(bt.ablation.delta, 4) : "about 0.008"} in log loss, the biggest single input after the ratings themselves.</p>
       <h2>Game model</h2>
       <p>The <b>linear model</b> is a ridge regression of the home margin on the differences between the two teams: net points and net EPA, this season and last, each also scaled by games played (so the model learns when to stop trusting last year), Elo, the Kalman rating, the quarterbacks, rest, travel, and home field. The <b>matchup network</b> is a small neural network (two hidden layers, an ensemble of five) on both teams' full feature vectors. Both are trained on every game in both orientations and are antisymmetric: swap the teams and the forecast flips. The live forecast blends them (${Math.round(meta.w_net * 100)} percent network). A win probability is Φ(margin / σ), with σ = ${fmt(meta.sigma)} points from out-of-sample errors. Home field is worth about ${fmt(meta.hfa)} points right now.</p>
-      <p><b>Power</b> is each team's average predicted margin against every other team on a neutral field, using its expected starting quarterback. Off and Def on the ratings page are the adjusted points scored and allowed per game, which is easier to read but isn't what the forecasts use.</p>
+      <p><b>Power</b> is each team's average predicted margin against every ${CFB ? "FBS team" : "other team"} on a neutral field, using its expected starting quarterback. Off and Def on the ratings page are the adjusted points scored and allowed per game, which is easier to read but isn't what the forecasts use.</p>
       <h2>Backtest</h2>
       <p>Season-ahead, ${bt.seasons[0]}–${bt.seasons[1]}: for each test season every model is trained only on earlier seasons, then predicts every game from features as of the week before. The blend weight and σ for each season also come only from earlier seasons. Log loss, lower is better (a coin flip scores 0.693):</p>
       ${btTable("all", "All games")}
-      ${btTable("playoffs", "Playoff games", "Few games, so the differences here are mostly noise.")}
+      ${btTable("playoffs", CFB ? "Bowl and playoff games" : "Playoff games", "Few games, so the differences here are mostly noise.")}
       ${btTable("lines", "Games with a closing line", `The line is a benchmark only, never a model input. Providers: ${esc(prov) || "–"}. ESPN's older lines are a consensus; newer ones are DraftKings.`)}
+      ${CFB && !bt.subsets.lines ? `<p class="note">ESPN keeps no betting lines for past college games, so there's no market benchmark yet. The site stores each line it sees before kickoff, and the comparison will fill in from here.</p>` : ""}
       <p>A sharp market still beats the model, as it should: lines see injuries, weather, and news the model doesn't. The model's job is to be the best honest public-data forecast, and to be checked against the market rather than tuned to it.</p>
       <h3 style="margin-top:18px">By season (log loss)</h3><div class="card flush tbl-wrap"><table><thead><tr><th class="l nosort">Season</th><th class="nosort">Games</th><th class="nosort">Elo</th><th class="nosort">Adj. pts</th><th class="nosort">Kalman</th><th class="nosort">Linear</th><th class="nosort">Net</th><th class="nosort">Blend</th><th class="nosort">Net weight</th></tr></thead><tbody>${seasons}</tbody></table></div>
       <h2>Players</h2>
+      ${CFB ? `<p>College play text names players in full ("Rocco Becht pass complete to Dominic Overby for 6 yds"), and those names are matched to box scores. College text doesn't flag scrambles, so a quarterback's scrambles count as runs.</p>` : ""}
       <p>EPA is credited the usual public way: dropbacks to the passer, designed runs to the ball carrier, targets to the receiver (so passer and receiver overlap on completions). Each rate is shrunk toward a typical backup's rate and stated per play above the league average; Impact turns it into points per game above that backup. Offensive linemen and defenders don't appear in public play-by-play credit, so they get box-score lines only. This is a measure of production in context, not a full player rating.</p>
       <h2>Playoff odds</h2>
-      <p>The rest of the regular season is played 10,000 times. Each game is priced by the game model; each simulated season also shifts every team's strength by a random amount from the Kalman rating's uncertainty, so an overrated team is overrated in all of its games at once (the per-game spread shrinks to keep the total calibrated). Seeding follows the NFL format: four division winners, then wild cards (three since 2020, two before). Ties go to head-to-head, then division or conference record, then a coin flip; the official tiebreakers have more steps that rarely matter, and once the regular season ends the official seeds are used. The higher seed hosts until the neutral-site Super Bowl.</p>
+      ${CFB ? `<p>The rest of the FBS season is played 10,000 times. Each game is priced by the game model; each simulated season also shifts every team's strength by a random amount from the Kalman rating's uncertainty, so an overrated team is overrated in all of its games at once. Conference title games use the participants ESPN has already set; otherwise the top two teams by conference record meet (ties go to head-to-head, then overall record, then the stronger team). Then comes a stand-in for the selection committee: a resume score of Power minus a fixed number of points per loss, with the penalty fit each day to the committee's latest top 25. The five best-scored conference champions are in, the next seven fill the field, seeding is straight by score, and the top four seeds get byes. First-round games are on the higher seed's campus; everything after is neutral. Once ESPN lists the real bracket, it's used as is. The committee weighs things this score can't see (head-to-head, who you beat, the eye test), so treat the bubble with some suspicion. FCS teams are rated, but their playoff isn't simulated.</p>`
+        : `<p>The rest of the regular season is played 10,000 times. Each game is priced by the game model; each simulated season also shifts every team's strength by a random amount from the Kalman rating's uncertainty, so an overrated team is overrated in all of its games at once (the per-game spread shrinks to keep the total calibrated). Seeding follows the NFL format: four division winners, then wild cards (three since 2020, two before). Ties go to head-to-head, then division or conference record, then a coin flip; the official tiebreakers have more steps that rarely matter, and once the regular season ends the official seeds are used. The higher seed hosts until the neutral-site Super Bowl.</p>`}
       <h2>Team styles</h2>
-      <p>Tendencies per team-season: pass rate over expected in neutral situations (from a per-season model of pass probability by down, distance, field position, time, and score), deep-pass share, shotgun and no-huddle rates, pace, edge runs, scrambles, sacks, fourth-and-short aggressiveness, explosive plays, and success rates; on defense, what opponents do against it. Rates are shrunk toward the season mean by play count and z-scored within the season. A varimax factor analysis gives three dimensions per side, k-means gives five archetypes, and the names are written by hand.</p>
+      ${CFB ? `<p>Tendencies per team-season: pass rate over expected in neutral situations (from a per-season model of pass probability by down, distance, field position, time, and score), pace, sacks, fourth-and-short aggressiveness, explosive plays, success rates, and third-down conversion rate; on defense, what opponents do against it. College play-by-play doesn't record shotgun, huddles, pass depth, run direction, or scrambles, so those NFL tendencies are left out. Rates are shrunk toward the season mean by play count and z-scored within the season across Division I. A varimax factor analysis gives three dimensions per side, k-means gives five archetypes, and the names are written by hand.</p>`
+        : `<p>Tendencies per team-season: pass rate over expected in neutral situations (from a per-season model of pass probability by down, distance, field position, time, and score), deep-pass share, shotgun and no-huddle rates, pace, edge runs, scrambles, sacks, fourth-and-short aggressiveness, explosive plays, and success rates; on defense, what opponents do against it. Rates are shrunk toward the season mean by play count and z-scored within the season. A varimax factor analysis gives three dimensions per side, k-means gives five archetypes, and the names are written by hand.</p>`}
       <h2>Code</h2>
       <p>Open source: <a href="https://github.com/mkearney/hike2vec">github.com/mkearney/hike2vec</a>. Updated ${esc(meta.updated)}.</p>
     </div>`;
