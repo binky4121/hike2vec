@@ -90,14 +90,30 @@ def _ridge(tg: pd.DataFrame, teams: list[str], col: str, wcol: str | None, lam: 
 
 
 LAMBDA = {"pts": 2.5, "epa": 2.5, "pass": 3.0, "rush": 3.0, "sr": 2.5}
+# NFL: a game's weight in the adjusted ratings halves every HALF_LIFE weeks, so a team's ratings follow its form.
+# Four weeks was best in the backtest (16 and 8 helped less). College isn't tuned for it yet.
+HALF_LIFE = None if COLLEGE else 4.0
 WEIGHT = {"pts": None, "epa": "n", "pass": "n", "rush": "n", "sr": "n"}
 
 
-def solve(tg: pd.DataFrame, teams: list[str]) -> pd.DataFrame:
-    """Adjusted offense and defense for every stat from one set of team-games."""
+def decay(wk, now) -> np.ndarray | None:
+    """Recency weights for games played in weeks ``wk`` as of week ``now`` (None: equal weights)."""
+    if HALF_LIFE is None:
+        return None
+    return 0.5 ** ((now - np.asarray(wk, float)) / HALF_LIFE)
+
+
+def solve(tg: pd.DataFrame, teams: list[str], dw=None) -> pd.DataFrame:
+    """Adjusted offense and defense for every stat from one set of team-games (``dw``: optional recency weights)."""
     out = pd.DataFrame({"team": teams})
+    if dw is not None:
+        tg = tg.assign(_dw=np.asarray(dw, float))
     for s in STATS:
-        off, de, hfa, mu = _ridge(tg, teams, s, WEIGHT[s], LAMBDA[s])
+        if dw is None:
+            off, de, hfa, mu = _ridge(tg, teams, s, WEIGHT[s], LAMBDA[s])
+        else:
+            tg = tg.assign(_w=tg["_dw"] * (tg[WEIGHT[s]].fillna(0) if WEIGHT[s] else 1.0))
+            off, de, hfa, mu = _ridge(tg, teams, s, "_w", LAMBDA[s])
         out[f"{s}_o"] = out["team"].map(off)
         out[f"{s}_d"] = out["team"].map(de)
         if s == "pts":
@@ -116,10 +132,10 @@ def snapshots(tg: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
         teams = sorted(set(d["team"]) | set(d["opp"]))
         for wk in sorted(d["wk"].unique()):
             past = d[d["wk"] < wk]
-            r = solve(past, teams) if len(past) else pd.DataFrame({"team": teams, **{f"{x}_{k}": 0.0 for x in STATS for k in "od"}, "gp": 0})
+            r = solve(past, teams, decay(past["wk"], wk)) if len(past) else pd.DataFrame({"team": teams, **{f"{x}_{k}": 0.0 for x in STATS for k in "od"}, "gp": 0})
             r["season"], r["wk"] = s, wk
             snaps.append(r)
-        f = solve(d, teams)
+        f = solve(d, teams, decay(d["wk"], d["wk"].max() + 1))
         f["season"] = s
         f.attrs.clear()
         finals.append(f)

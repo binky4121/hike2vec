@@ -179,3 +179,36 @@ def test_prospect_board_metrics_reward_the_right_order():
     g = pd.concat(rows, ignore_index=True)
     m = prospects._board_metrics(g, "good")
     assert m["auc_drafted"] == 1.0 and m["spearman_pick"] > 0.99 and m["first_round_hits"] == 32
+
+
+def test_starter_skips_players_no_longer_on_the_roster(monkeypatch):
+    from hike2vec import pipeline
+    qg = pd.DataFrame({"season": [2026, 2026], "off": ["23", "23"], "passer_id": ["8439", "3116407"], "db": [500, 5],
+                       "name": ["A.Rodgers", "M.Rudolph"]})
+    hist = {"23": [(2026, "8439")]}
+    b = qb.QBBook()
+    # released: not on the roster, not on the injury report
+    s = pipeline.project_starters(b, hist, [], qg, 2026, {"23": [{"id": "3116407", "rank": 1}]}, ["23"], {"23": {"3116407", "4429955"}})
+    assert s["23"]["qb_id"] == "3116407" and s["23"]["usual_status"] == "no longer on the roster"
+    # a report that names the starter wins over the last starter
+    inj = [{"team_id": "23", "id": "4429955", "pos": "QB", "status": "Active", "detail": "Howard will start Sunday's game.", "date": None}]
+    s = pipeline.project_starters(b, hist, inj, qg, 2026, {}, ["23"], {"23": {"8439", "3116407", "4429955"}})
+    assert s["23"]["qb_id"] == "4429955"
+    # "won't start" is not "will start"
+    inj[0]["detail"] = "Howard won't start Sunday."
+    s = pipeline.project_starters(b, hist, inj, qg, 2026, {}, ["23"], {"23": {"8439", "3116407", "4429955"}})
+    assert s["23"]["qb_id"] == "8439"
+
+
+def test_starter_returns_from_injury():
+    from hike2vec import pipeline
+    qg = pd.DataFrame({"season": [2026] * 2, "off": ["26"] * 2, "passer_id": ["D", "L"], "db": [400, 50], "name": ["S.Darnold", "D.Lock"]})
+    hist = {"26": [(2026, "D")] * 9 + [(2026, "L")] * 2}
+    depth = {"26": [{"id": "D", "rank": 1}, {"id": "L", "rank": 2}]}
+    inj = [{"team_id": "26", "id": "D", "pos": "QB", "status": "Active", "detail": "no designation", "date": None},
+           {"team_id": "26", "id": "L", "pos": "QB", "status": "Questionable", "detail": "limited", "date": None}]
+    s = pipeline.project_starters(qb.QBBook(), hist, inj, qg, 2026, depth, ["26"], {"26": {"D", "L"}})
+    assert s["26"]["qb_id"] == "D"
+    inj[0]["status"] = "Out"       # still hurt: the fill-in keeps it
+    s = pipeline.project_starters(qb.QBBook(), hist, inj, qg, 2026, depth, ["26"], {"26": {"D", "L"}})
+    assert s["26"]["qb_id"] == "L"

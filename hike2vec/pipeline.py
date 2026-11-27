@@ -14,6 +14,7 @@ import datetime as dt
 import json
 import math
 import pickle
+import re
 
 import numpy as np
 import pandas as pd
@@ -157,29 +158,54 @@ def slug(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", str(s).lower()).strip("-")
 
 
+WILL_START = re.compile(r"\b(will|expected to|set to|is slated to|slated to|is in line to|in line to) (make the |get the )?start", re.I)
+NOT_START = re.compile(r"\b(won't|will not|not expected to|isn't expected to|unlikely to) (make the |get the )?start", re.I)
+
+
 def project_starters(book: qb.QBBook, hist: dict, injuries: list[dict], qg: pd.DataFrame, season: int,
-                     depth: dict, teams: list[str]) -> dict[str, dict]:
-    """Expected starting quarterback per team for the next game: the latest starter unless he's listed out, then
-    the depth chart, then whoever has thrown the most this season."""
+                     depth: dict, teams: list[str], rosters: dict[str, set] | None = None) -> dict[str, dict]:
+    """Expected starting quarterback per team for the next game.
+
+    In order: a quarterback ESPN's latest report says will start; the regular back from injury (the depth chart's QB1,
+    healthy, with more starts this season than the fill-in); the latest starter, if he's still on the roster and not
+    listed out; the depth chart; whoever has thrown the most this season. With rosters (team -> athlete ids) a
+    player no longer on the team is never picked, so a release or trade can't leave a stale starter."""
     out_ids = {i["id"] for i in injuries if i.get("status") in INJ_OUT}
     status = {i["id"]: i.get("status") for i in injuries}
     names = qg.groupby("passer_id")["name"].last().to_dict()
+    now = pd.Timestamp(espn.now_utc())
     res = {}
     for team in teams:
+        roster = (rosters or {}).get(team)
+        on_team = (lambda c: c in roster) if roster else (lambda c: True)  # noqa: E731
         h = hist.get(team, [])
-        cand = []
+        notes = sorted((i for i in injuries if i.get("team_id") == team and i.get("pos") == "QB" and i.get("detail")),
+                       key=lambda i: str(i.get("date") or ""), reverse=True)
+        named = [i["id"] for i in notes if WILL_START.search(i["detail"]) and not NOT_START.search(i["detail"])
+                 and (not i.get("date") or now - pd.Timestamp(i["date"]) < pd.Timedelta(days=8))]
+        cand = named[:1]
+        # the regular back from injury: the depth chart's QB1, if he has started more games this season than the
+        # latest starter and isn't listed out or questionable, gets the job back from the fill-in
+        d1 = (depth.get(team) or [{}])[0].get("id")
+        starts = pd.Series([p for s_, p in h if s_ == season]).value_counts()
+        if (d1 and h and d1 != h[-1][1] and starts.get(d1, 0) > starts.get(h[-1][1], 0)
+                and d1 not in out_ids and status.get(d1) not in ("Questionable",) and on_team(d1)):
+            cand.append(d1)
         if h:
             cand.append(h[-1][1])
         cand += [a["id"] for a in depth.get(team, [])]
         cur = qg[(qg["season"] == season) & (qg["off"] == team)].groupby("passer_id")["db"].sum().sort_values(ascending=False)
         cand += list(cur.index)
         last = h[-1][1] if h else None
-        pick = next((c for c in cand if c not in out_ids), cand[0] if cand else None)
+        ok = [c for c in cand if c not in out_ids and on_team(c)]
+        pick = ok[0] if ok else (cand[0] if cand else None)
         v, n = book.value(pick, season)
         base = qb.baseline_now(book, hist, team, season)
+        gone = bool(last and roster and last not in roster)
         res[team] = {"qb_id": pick, "qb_name": names.get(pick), "qb_val": v, "qb_n": n, "qb_base": base,
                      "qb_delta": v - base if pick else 0.0, "usual_id": last, "usual_name": names.get(last),
-                     "usual_status": status.get(last) if last else None, "changed": bool(pick and last and pick != last)}
+                     "usual_status": "no longer on the roster" if gone else (status.get(last) if last else None),
+                     "changed": bool(pick and last and pick != last)}
     return res
 
 
@@ -275,12 +301,12 @@ def run(mode: str = "daily"):
     elo_pre, elo_R = ratings.elo(G, prior)
     kal_pre, kal = ratings.kalman(G, prior=prior)
     qg = qb.qb_games(P, G)
-    qbp, book, hist = qb.pregame(qg, G)
+    qbp, book, hist = qb.pregame(qg, G, qb.draft_priors())
     log("  ratings, Elo, Kalman and quarterbacks done")
 
     # current-week snapshot (all finished games of the current season) for every week still to come
     cur_games = tg[tg["season"] == S_now]
-    snap_now = ratings.solve(cur_games, teams_now) if len(cur_games) else pd.DataFrame(
+    snap_now = ratings.solve(cur_games, teams_now, ratings.decay(cur_games["wk"], cur_games["wk"].max() + 1)) if len(cur_games) else pd.DataFrame(
         {"team": teams_now, **{c: 0.0 for c in features.CUR}, "gp": 0})
     lg_mu = snap_now.attrs.get("mu", 21.5)
     hfa_pts = snap_now.attrs.get("hfa", 1.5)
@@ -297,7 +323,11 @@ def run(mode: str = "daily"):
     # injuries, depth charts, projected starters
     inj = espn.injuries() if mode != "publish" else []
     depth = espn.depth_qbs(teams_now, S_now) if mode != "publish" else {}
-    starters = project_starters(book, hist, inj, qg, S_now, depth, teams_now)
+    rost = espn.rosters(teams_now) if mode != "publish" else []
+    rosters: dict[str, set] = {}
+    for r in rost:
+        rosters.setdefault(r["team_id"], set()).add(r["id"])
+    starters = project_starters(book, hist, inj, qg, S_now, depth, teams_now, rosters)
     season_rolled = bool(len(G)) and G["season"].max() < S_now
     elo_now = ratings.elo_now(elo_R, season_rolled, prior)
 
@@ -351,7 +381,7 @@ def run(mode: str = "daily"):
     state = dict(mode=mode, S_now=S_now, G=G, up=up, P=P, T=T, tg=tg, snaps=snaps, finals=finals, snap_now=snap_now,
                  lg_mu=lg_mu, hfa_pts=hfa_pts, elo_now=elo_now, kal=kal, qg=qg, qbp=qbp, book=book, hist=hist,
                  starters=starters, inj=inj, M=M, M_ahead=M_ahead, meta=meta, sigma=sigma, wk_now=wk_now, events=events,
-                 teams=teams_now, members=MEMBERS)
+                 teams=teams_now, members=MEMBERS, rosters=rost)
     from . import export
     export.publish(state)
     log("done")

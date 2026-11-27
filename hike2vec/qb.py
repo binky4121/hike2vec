@@ -19,8 +19,38 @@ import pandas as pd
 from .epa import offense_plays
 
 DECAY = 0.6
+from .config import COLLEGE, ROOT
+
 K_SHRINK = 250.0       # dropbacks of prior weight
-PRIOR = -0.08          # EPA per dropback vs league average for an unknown quarterback
+# EPA per dropback vs league average for a quarterback without a track record. NFL: set by where he was drafted
+# (ESPN's draft records on the college side, 2009 on): first round -0.10, rounds two and three -0.20, anyone else
+# (later picks, undrafted, unknown) -0.30. Backups really are that much worse, and in the backtest these priors beat
+# the old flat -0.08 by 0.004 log loss. College: the flat -0.08.
+PRIOR = -0.08 if COLLEGE else -0.30
+DRAFT_PRIOR = ((32, -0.10), (100, -0.20))
+
+
+def draft_priors() -> dict[str, float]:
+    """NFL athlete id -> prior, from the drafts and college bios committed under history/cfb/."""
+    if COLLEGE:
+        return {}
+    import glob
+    files = glob.glob(str(ROOT / "history" / "cfb" / "draft" / "*.parquet"))
+    if not files:
+        return {}
+    d = pd.concat([pd.read_parquet(f) for f in files])
+    d = d[d["overall"].notna()]
+    bios = ROOT / "history" / "cfb" / "bios.parquet"
+    pro = {}
+    if bios.exists():
+        b = pd.read_parquet(bios)
+        if "pro_id" in b:
+            pro = b.dropna(subset=["pro_id"]).set_index("athlete_id")["pro_id"].to_dict()
+    nid = d["nfl_id"].fillna(d["athlete_id"].map(pro)).fillna(d["athlete_id"]) if "nfl_id" in d else d["athlete_id"]
+    out = {}
+    for i, pk in zip(nid, d["overall"]):
+        out[str(i)] = next((v for k, v in DRAFT_PRIOR if pk <= k), PRIOR)
+    return out
 BASELINE_GAMES = 8
 BASE_DECAY = 0.8
 
@@ -40,8 +70,12 @@ def qb_games(plays: pd.DataFrame, games: pd.DataFrame) -> pd.DataFrame:
 class QBBook:
     """Running per-season totals for every passer, so a value can be read at any point in time."""
 
-    def __init__(self):
+    def __init__(self, priors: dict | None = None):
         self.tot: dict[str, dict[int, list[float]]] = defaultdict(dict)
+        self.priors = priors or {}
+
+    def prior(self, pid) -> float:
+        return self.priors.get(pid, PRIOR)
 
     def add(self, pid: str, season: int, db: float, epa_rel: float):
         t = self.tot[pid].setdefault(season, [0.0, 0.0])
@@ -50,8 +84,9 @@ class QBBook:
 
     def value(self, pid: str | None, season: int) -> tuple[float, float]:
         """(shrunk EPA/dropback vs average, effective dropbacks)"""
+        prior = self.prior(pid)
         if pid is None or pid not in self.tot:
-            return PRIOR, 0.0
+            return prior, 0.0
         n = e = 0.0
         for s, (db, ep) in self.tot[pid].items():
             if s > season:
@@ -59,13 +94,13 @@ class QBBook:
             w = DECAY ** (season - s)
             n += w * db
             e += w * ep
-        return (e + K_SHRINK * PRIOR) / (n + K_SHRINK), n
+        return (e + K_SHRINK * prior) / (n + K_SHRINK), n
 
 
-def pregame(qg: pd.DataFrame, games: pd.DataFrame) -> tuple[pd.DataFrame, QBBook, dict]:
+def pregame(qg: pd.DataFrame, games: pd.DataFrame, priors: dict | None = None) -> tuple[pd.DataFrame, QBBook, dict]:
     """For every team-game: the starter, his pre-game value, the recent-starter baseline and qb_delta.
     Also returns the book (values as of now) and each team's recent starter history."""
-    book = QBBook()
+    book = QBBook(priors)
     starters = qg.sort_values("db", ascending=False).drop_duplicates(["event_id", "off"])
     st = {(r.event_id, r.off): r.passer_id for r in starters.itertuples()}
     by_game = {k: v for k, v in qg.groupby("event_id")}

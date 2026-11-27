@@ -26,6 +26,17 @@ NET_FEATS = ["pts_o", "pts_d", "epa_o", "epa_d", "p_pts_o", "p_pts_d", "p_epa_o"
              "kal", "qb_val", "qb_delta", "rest", "travel"]
 N_SEEDS = 5
 DEFAULT_SIGMA = 16.5 if COLLEGE else 13.5
+# training games count less the older they are: weight RECENT^(seasons before the newest training season). The NFL
+# changes (home field fell after 2019, offenses got better), and the backtest prefers 0.8 to equal weights. College
+# isn't tuned for it yet.
+RECENT = None if COLLEGE else 0.8
+
+
+def recency(t: pd.DataFrame):
+    if RECENT is None or "season" not in t:
+        return None
+    s = t["season"].to_numpy(float)
+    return RECENT ** (np.nanmax(s) - s)
 
 
 # ------------------------------------------------------------------ design matrices
@@ -67,7 +78,8 @@ class Linear:
         from sklearn.linear_model import RidgeCV
         X = lin_X(t)
         self.sd = X.std(0) + 1e-9
-        self.m = RidgeCV(alphas=np.logspace(-1, 4, 21), fit_intercept=False).fit(X / self.sd, t["margin"].to_numpy(float))
+        self.m = RidgeCV(alphas=np.logspace(-1, 4, 21), fit_intercept=False).fit(X / self.sd, t["margin"].to_numpy(float),
+                                                                                  sample_weight=recency(t))
         self.coef = self.m.coef_ / self.sd
         return self
 
@@ -82,9 +94,11 @@ class Net:
         y = np.concatenate([t["margin"].to_numpy(float), -t["margin"].to_numpy(float)])
         self.mu, self.sd = X.mean(0), X.std(0) + 1e-9
         Xn = (X - self.mu) / self.sd
+        w = recency(t)
+        w = None if w is None else np.concatenate([w, w])
         self.ms = [MLPRegressor(hidden_layer_sizes=(24, 12), alpha=3.0, learning_rate_init=0.003, max_iter=400,
                                 early_stopping=True, validation_fraction=0.15, n_iter_no_change=25, random_state=s)
-                   .fit(Xn, y) for s in range(seeds)]
+                   .fit(Xn, y, sample_weight=w) for s in range(seeds)]
         return self
 
     def _raw(self, X):
@@ -130,7 +144,7 @@ class Total:
     def fit(self, t):
         from sklearn.linear_model import RidgeCV
         X = self._X(t)
-        self.m = RidgeCV(alphas=np.logspace(-1, 3, 9)).fit(X, t["total"].to_numpy(float))
+        self.m = RidgeCV(alphas=np.logspace(-1, 3, 9)).fit(X, t["total"].to_numpy(float), sample_weight=recency(t))
         return self
 
     def _X(self, t):

@@ -45,18 +45,25 @@ A team's offensive EPA correlates with its points at about 0.75 per game, in lin
 
 * **Adjusted ratings** (`ratings.py`): weighted ridge regressions of each team-game's points, EPA per play, pass and
   run EPA, and success rate on the team's offense, the opponent's defense, and home field. Solved before every week
-  from that season's games so far, and at the end of each season as the prior for the next.
+  from that season's games so far, and at the end of each season as the prior for the next. In the NFL a game's
+  weight halves every four weeks, so the ratings follow a team's form.
 * **Elo** (K = 20, margin-of-victory multiplier, a third of the way back to average between seasons) and a **Kalman**
   rating that drifts a little each week and a lot between seasons.
-* **Quarterbacks** (`qb.py`): EPA per dropback above that season's league average, shrunk toward a below-average prior
-  (250 dropbacks of weight), with last season at 60 percent and the one before at 36 percent. The models see the
-  starter's value and the gap to the team's recent starters. For games not yet played, the starter is the latest one
-  unless ESPN lists him out, then the depth chart.
+* **Quarterbacks** (`qb.py`): EPA per dropback above that season's league average, shrunk toward a prior (250
+  dropbacks of weight), with last season at 60 percent and the one before at 36 percent. The prior depends on where
+  he was drafted, from the NFL draft records the college side collects: −0.10 for a first-round pick, −0.20 for
+  rounds two and three, −0.30 for anyone else. Backups really are that bad, and this beat the old flat −0.08 by
+  0.004 log loss. The models see the starter's value and the gap to the team's recent starters.
+* **Who starts** (for games not yet played): a quarterback ESPN's latest report says will start; then the regular
+  back from injury (the depth chart's QB1, healthy, with more starts this season than the fill-in); then the latest
+  starter if he's still on the roster and not listed out; then the depth chart; then whoever has thrown the most. A
+  player who has been released or traded is never picked.
 * **Linear game model:** ridge regression of the home margin on the two teams' differences in net points and net EPA
   (this season and last, each also scaled by games played), Elo, Kalman, quarterbacks, rest, travel, and home field.
 * **Matchup network:** a small multilayer perceptron (two hidden layers, five seeds) on both teams' feature vectors.
-  Both models are antisymmetric: swap the teams and the forecast flips.
-* **Blend:** half and half right now, the weight chosen by the backtest. P(win) = Φ(margin / 12.3).
+  Both models are antisymmetric: swap the teams and the forecast flips. In the NFL both learn more from recent
+  seasons: a game's weight is 0.8 for every season it is older than the newest training season.
+* **Blend:** 10 percent network right now, the weight chosen by the backtest. P(win) = Φ(margin / 11.8).
 
 **Power** is a team's average predicted margin against every other team on a neutral field.
 
@@ -68,22 +75,28 @@ seasons. Log loss, lower is better (a coin flip is 0.693):
 
 | Model | All games (3,829) | Playoffs (166) | Games with a closing line (3,095) |
 |---|---|---|---|
-| **hike2vec blend** | **0.6231** | 0.6043 | 0.6247 |
-| Linear game model | **0.6231** | 0.6043 | 0.6244 |
-| Matchup network | 0.6232 | **0.6033** | 0.6250 |
-| Kalman rating | 0.6315 | 0.6193 | 0.6311 |
-| Elo | 0.6321 | 0.6193 | 0.6322 |
-| Adjusted points | 0.6340 | 0.6154 | 0.6344 |
+| **hike2vec blend** | 0.6190 | 0.6016 | 0.6206 |
+| Linear game model | **0.6186** | 0.6011 | 0.6200 |
+| Matchup network | 0.6209 | **0.5995** | 0.6224 |
+| Kalman rating | 0.6318 | 0.6190 | 0.6315 |
+| Elo | 0.6324 | 0.6188 | 0.6326 |
+| Adjusted points | 0.6368 | 0.6213 | 0.6365 |
 | Closing line (benchmark only) | – | – | **0.6173** |
 
-The linear model beats Elo by 0.009 (95% CI 0.004 to 0.014), and the blend picks the winner 65.2 percent of the time. The network and
-the linear model are level, so the blend weight doesn't matter much. The closing line beats everything by about
-0.007, as a sharp market should: it sees injuries, weather, and news the model doesn't. Lines come from ESPN's
+The linear model beats Elo by 0.014 (95% CI 0.009 to 0.020), and the blend picks the winner 65.3 percent of the
+time. The closing line is still ahead, by 0.003, but that's now inside the noise (95% CI −0.004 to 0.009). Before
+the November 2026 changes (recency-weighted ratings and training, draft-based quarterback priors) the gap was 0.007.
+The 2026 season was held out of all that tuning: on its first 167 games the new model scores 0.599 and picks 70
+percent, against 0.615 and 66 percent for the old one and 0.612 for the closing line. Lines come from ESPN's
 pickcenter: a consensus line for 2012–2023 and DraftKings for part of 2025. ESPN has none for 2024, and the site now
 stores each line it sees before kickoff (`history/nfl/lines.parquet`) so the record fills in from here.
 
-Taking the quarterback out of the linear model costs 0.0094 log loss (95% CI 0.0058 to 0.0132), the biggest single
+Taking the quarterback out of the linear model costs 0.013 log loss (95% CI 0.009 to 0.017), the biggest single
 input after the team ratings.
+
+Tried and left out: pass/run/success-rate splits in the linear model, ratings from two seasons back, a garbage-time
+filter on EPA, a separate σ for the first four weeks, retuned Elo and Kalman settings, and the missing production
+of injured skill players. None beat the noise.
 
 ## Players
 

@@ -538,7 +538,7 @@ def _players(st, key, TM) -> pd.DataFrame:
     rep = players.role_epa(st["P"])
     tab = players.season_table(box, rep, S)
     TEAMS = list(key)
-    rost = pd.DataFrame(espn.rosters(TEAMS))
+    rost = pd.DataFrame(st["rosters"] if st.get("rosters") else espn.rosters(TEAMS))   # fetched once, in the pipeline
     info = rost.drop_duplicates("id").set_index("id") if len(rost) else pd.DataFrame()
     tab["pos"] = tab["athlete_id"].map(info["pos"]) if len(info) else None
     tab["on_roster"] = tab["athlete_id"].isin(info.index) if len(info) else False

@@ -55,7 +55,8 @@ def side_frame(games: pd.DataFrame, snaps: pd.DataFrame, finals: pd.DataFrame, e
     s["elo"] = s["elo"].fillna(1505.0)
     s["kal"] = s["kal"].fillna(0.0)
     s["kal_sd"] = s["kal_sd"].fillna(5.0)
-    s["qb_val"] = s["qb_val"].fillna(-0.08)
+    from .qb import PRIOR
+    s["qb_val"] = s["qb_val"].fillna(PRIOR)
     s["qb_delta"] = s["qb_delta"].fillna(0.0)
     return s
 
