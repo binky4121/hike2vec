@@ -4,7 +4,7 @@
 
 ## Leagues
 
-- [NFL](https://mkearney.github.io/hike2vec/nfl/): Ratings, quarterbacks, players, forecasts and playoff odds. Top 5 on Nov 27, 2026: 1. 49ers, 2. Bills, 3. Chiefs, 4. Jaguars, 5. Lions.
+- [NFL](https://mkearney.github.io/hike2vec/nfl/): Ratings, quarterbacks, players, forecasts and playoff odds. Top 5 on Nov 27, 2026: 1. Bills, 2. Chiefs, 3. Jaguars, 4. Lions, 5. Rams.
 - [College](https://mkearney.github.io/hike2vec/cfb/): Every FBS and FCS team: ratings, quarterbacks, players, forecasts and College Football Playoff odds. Top 5 on Nov 27, 2026: 1. Wake Forest, 2. Notre Dame, 3. Georgia, 4. Indiana, 5. Texas.
 
 ## Data (static JSON, rebuilt every morning and updated as games finish)
