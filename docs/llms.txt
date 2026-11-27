@@ -4,7 +4,7 @@
 
 ## Leagues
 
-- [NFL](https://mkearney.github.io/hike2vec/nfl/): Ratings, quarterbacks, players, forecasts and playoff odds. Top 5 on Nov 26, 2026: 1. 49ers, 2. Bills, 3. Jaguars, 4. Chiefs, 5. Lions.
+- [NFL](https://mkearney.github.io/hike2vec/nfl/): Ratings, quarterbacks, players, forecasts and playoff odds. Top 5 on Nov 27, 2026: 1. 49ers, 2. Bills, 3. Jaguars, 4. Chiefs, 5. Lions.
 
 ## Data (static JSON, rebuilt every morning and updated as games finish)
 
