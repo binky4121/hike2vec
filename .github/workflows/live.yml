@@ -61,6 +61,7 @@ jobs:
         if: steps.watch.outputs.updated == 'true'
         run: pip install -r requirements.txt
       - name: Restore data cache (nfl)
+        id: cache_nfl
         if: steps.watch.outputs.updated == 'true' && contains(steps.watch.outputs.leagues, 'nfl')
         uses: actions/cache/restore@v4
         with:
@@ -68,28 +69,39 @@ jobs:
           key: hike2vec-data-nfl-${{ github.run_id }}
           restore-keys: hike2vec-data-nfl-
       - name: Restore data cache (cfb)
+        id: cache_cfb
         if: steps.watch.outputs.updated == 'true' && contains(steps.watch.outputs.leagues, 'cfb')
         uses: actions/cache/restore@v4
         with:
           path: data/cfb
           key: hike2vec-data-cfb-${{ github.run_id }}
           restore-keys: hike2vec-data-cfb-
+      # A league with no data cache yet would download every season since 2008 here (40 minutes for college),
+      # holding up every other league's updates. Live runs skip it; the daily refresh, with a longer timeout,
+      # builds the cache.
       - name: Live refresh
         if: steps.watch.outputs.updated == 'true'
         env:
           LEAGUES: ${{ steps.watch.outputs.leagues }}
+          WARM_NFL: ${{ steps.cache_nfl.outputs.cache-matched-key }}
+          WARM_CFB: ${{ steps.cache_cfb.outputs.cache-matched-key }}
         run: |
           for lg in $LEAGUES; do
+            warm=$([ "$lg" = nfl ] && echo "$WARM_NFL" || echo "$WARM_CFB")
+            if [ -z "$warm" ]; then
+              echo "::warning::no $lg data cache yet; skipping its live refresh until the daily refresh builds one"
+              continue
+            fi
             python -m hike2vec live --$lg
           done
       - name: Save data cache (nfl)
-        if: always() && steps.watch.outputs.updated == 'true' && contains(steps.watch.outputs.leagues, 'nfl')
+        if: always() && steps.watch.outputs.updated == 'true' && contains(steps.watch.outputs.leagues, 'nfl') && steps.cache_nfl.outputs.cache-matched-key != ''
         uses: actions/cache/save@v4
         with:
           path: data/nfl
           key: hike2vec-data-nfl-${{ github.run_id }}
       - name: Save data cache (cfb)
-        if: always() && steps.watch.outputs.updated == 'true' && contains(steps.watch.outputs.leagues, 'cfb')
+        if: always() && steps.watch.outputs.updated == 'true' && contains(steps.watch.outputs.leagues, 'cfb') && steps.cache_cfb.outputs.cache-matched-key != ''
         uses: actions/cache/save@v4
         with:
           path: data/cfb

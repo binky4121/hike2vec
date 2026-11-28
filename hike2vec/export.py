@@ -336,6 +336,8 @@ def publish(st: dict):
                         "n_games_train": meta.get("n_train"), "w_net": meta["w_net"], "sigma": sigma, "hfa": _r(hfa, 2),
                         "mu": _r(mu, 2), "first_season": int(G["season"].min()), "injuries": inj,
                         "n_games": int(len(G)), "n_plays": int(st["P"]["epa"].notna().sum())})
+    # written last: an open page that sees a new stamp reloads all of its data, so it never mixes two versions
+    write("version.json", {"updated": updated})
     log(f"  site data written to {SITE_DATA}")
     from . import site
     site.write()

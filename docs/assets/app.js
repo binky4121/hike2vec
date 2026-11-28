@@ -145,8 +145,33 @@
   const routes = { ratings: viewRatings, team: viewTeam, players: viewPlayers, player: viewPlayer, playoffs: viewPlayoffs, prospects: viewProspects,
     matchup: viewMatchup, games: viewGames, styles: viewStyles, method: viewMethod };
   const NAV = { team: "ratings", player: "players" };
+  // the data on the server changes after every final. An open page keeps what it loaded, so before each view it
+  // checks the stamp the pipeline writes last (version.json) and starts over with fresh data when it has changed.
+  // Without this a tab opened before an update shows the new score next to the old record.
+  let VERSION = null;
+  async function freshData() {
+    let v = null;
+    try {
+      const r = await fetch(`data/version.json?t=${Date.now()}`, { cache: "no-store" });
+      if (r.ok) v = (await r.json()).updated;
+    } catch (e) { return; }
+    if (!v || v === VERSION) return;
+    if (VERSION !== null) {
+      for (const k of Object.keys(cache)) delete cache[k];
+      TEAMS = {}; RATINGS = null; STYLE = null; MODEL = null; VEC = null;
+    }
+    VERSION = v;
+  }
+  document.addEventListener("visibilitychange", async () => {
+    if (document.visibilityState !== "visible") return;
+    const before = VERSION;
+    await freshData();
+    if (before !== null && VERSION !== before) route();
+  });
+
   async function route() {
     hideTip();
+    await freshData();
     const h = location.hash.replace(/^#\/?/, "") || "ratings";
     const [path, query] = h.split("?");
     const [name, arg, arg2] = path.split("/");
