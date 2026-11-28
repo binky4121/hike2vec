@@ -22,17 +22,17 @@ jobs:
       matrix:
         league: [nfl, cfb]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Published site data (site-data branch)
         run: scripts/site_data.sh pull
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
           cache: pip
       - name: Install
         run: pip install -r requirements.txt
       - name: Restore data cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: data/${{ matrix.league }}
           key: hike2vec-data-${{ matrix.league }}-${{ github.run_id }}
@@ -41,7 +41,7 @@ jobs:
         run: python -m hike2vec daily --${{ matrix.league }}
       - name: Save data cache
         if: always()
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: data/${{ matrix.league }}
           key: hike2vec-data-${{ matrix.league }}-${{ github.run_id }}

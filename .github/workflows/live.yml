@@ -43,8 +43,8 @@ jobs:
     outputs:
       updated: ${{ steps.watch.outputs.updated }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
           cache: pip
@@ -70,7 +70,7 @@ jobs:
       - name: Restore data cache (nfl)
         id: cache_nfl
         if: steps.watch.outputs.updated == 'true' && contains(steps.watch.outputs.leagues, 'nfl')
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: data/nfl
           key: hike2vec-data-nfl-${{ github.run_id }}
@@ -78,7 +78,7 @@ jobs:
       - name: Restore data cache (cfb)
         id: cache_cfb
         if: steps.watch.outputs.updated == 'true' && contains(steps.watch.outputs.leagues, 'cfb')
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: data/cfb
           key: hike2vec-data-cfb-${{ github.run_id }}
@@ -103,13 +103,13 @@ jobs:
           done
       - name: Save data cache (nfl)
         if: always() && steps.watch.outputs.updated == 'true' && contains(steps.watch.outputs.leagues, 'nfl') && steps.cache_nfl.outputs.cache-matched-key != ''
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: data/nfl
           key: hike2vec-data-nfl-${{ github.run_id }}
       - name: Save data cache (cfb)
         if: always() && steps.watch.outputs.updated == 'true' && contains(steps.watch.outputs.leagues, 'cfb') && steps.cache_cfb.outputs.cache-matched-key != ''
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: data/cfb
           key: hike2vec-data-cfb-${{ github.run_id }}

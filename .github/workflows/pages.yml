@@ -29,31 +29,31 @@ jobs:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url || steps.deploy_retry.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           ref: main
       - name: Published site data (site-data branch)
         run: scripts/site_data.sh pull
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
       - name: Page shells, share images, team pages and crawl files for the data being deployed
         run: |
           pip install "$(grep -i '^pillow' requirements.txt)"
           python -m hike2vec site
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: docs
       # GitHub sometimes hasn't listed the artifact yet when the deploy asks for it a moment after the upload
       # ("No artifacts named github-pages were found"), and a deploy fails while an earlier one is still running.
       # Both clear up within seconds, so a failed first try gets one more after a short wait.
       - id: deploy
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
         continue-on-error: true
       - name: Wait before retrying the deploy
         if: steps.deploy.outcome == 'failure'
         run: sleep 20
       - id: deploy_retry
         if: steps.deploy.outcome == 'failure'
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
