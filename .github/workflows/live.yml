@@ -48,6 +48,8 @@ jobs:
         with:
           python-version: "3.13"
           cache: pip
+      - name: Published site data (site-data branch; the watch reads which teams and finals the site has)
+        run: scripts/site_data.sh pull
       - name: Wait for a final (polls while games are on)
         id: watch
         env:
@@ -84,9 +86,6 @@ jobs:
       # A league with no data cache yet would download every season since 2008 here (40 minutes for college),
       # holding up every other league's updates. Live runs skip it; the daily refresh, with a longer timeout,
       # builds the cache.
-      - name: Published site data (site-data branch)
-        if: steps.watch.outputs.updated == 'true'
-        run: scripts/site_data.sh pull
       - name: Live refresh
         if: steps.watch.outputs.updated == 'true'
         env:
