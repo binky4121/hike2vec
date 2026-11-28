@@ -3,7 +3,7 @@ name: tests
 on:
   push:
     branches: [main]
-    paths: ["hike2vec/**", "tests/**", "requirements.txt"]
+    paths: ["hike2vec/**", "tests/**", "scripts/**", "requirements.txt"]
   pull_request:
   workflow_dispatch:
 

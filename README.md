@@ -7,7 +7,8 @@ graded on seasons they never saw, with closing betting lines as the yardstick. R
 final and are rebuilt from scratch every morning.
 
 **Site:** GitHub Pages, served from `docs/`. The home page picks a league. `docs/nfl/` and `docs/cfb/` each run the
-app in `docs/assets/` on their own data in `docs/<league>/data/`. College football is described in its own section
+app in `docs/assets/` on their own data in `docs/<league>/data/`, and every team gets a static page
+(`docs/<league>/team/<slug>/`) that search engines can index. College football is described in its own section
 below; everything else here applies to both leagues unless it says otherwise.
 
 ## What's on the site
@@ -252,7 +253,7 @@ python -m hike2vec train      # + refit expected points and the live game models
 python -m hike2vec backtest   # + season-ahead backtest of every model (re-chooses the blend weight and sigma)
 python -m hike2vec all        # backtest + publish
 python -m hike2vec publish    # re-export from the cached data, no network
-python -m hike2vec site       # rewrite the page shells and crawl files
+python -m hike2vec site       # rewrite the page shells, team pages, and crawl files
 python -m hike2vec check      # exit 0 if ESPN has a final the site doesn't (standard library only; both leagues)
 python -m hike2vec watch 45   # poll while games are on; exit 0 at the first new final
 python -m hike2vec active 120 # exit 0 if a game is in progress or kicks off within 120 minutes
@@ -261,22 +262,42 @@ python -m hike2vec active 120 # exit 0 if a game is in progress or kicks off wit
 A fresh NFL data cache downloads every game since 2008 (about 5,000 compact summaries) in two or three minutes; the
 college cache (about 28,000 games) takes 15 to 20. After that only the current season is fetched. A full refresh
 takes about a minute for the NFL and a few minutes for college. Requests identify themselves
-(`hike2vec-research/1.0`). To preview locally: `cd docs && python -m http.server`.
+(`hike2vec-research/1.0`).
+
+**Site data lives on its own branch.** Everything under `docs/<league>/data/` changes with every final, so it isn't
+committed to `main` (a college Saturday added about 30 MB of history). It lives on the `site-data` branch, which always
+holds a single commit: each publish replaces it, so its history never grows. Page shells, share images, team pages, and
+crawl files are rebuilt from that data at every deploy and aren't committed anywhere.
+
+```bash
+scripts/site_data.sh pull                          # put the published data into docs/<league>/data/
+python -m hike2vec site                            # page shells and team pages for that data
+scripts/site_data.sh push "Retrain (nfl)" nfl      # publish docs/nfl/data/ (only the leagues named)
+```
+
+A push by hand starts a Pages deploy. To preview locally: `scripts/site_data.sh pull`, `python -m hike2vec site`, then
+`cd docs && python -m http.server`. To check every view in a browser: `node tests/smoke/smoke.mjs docs` (needs
+Playwright).
 
 ### Automation
 
-* `.github/workflows/daily.yml`: every morning, the full refresh for each league, committed.
+* `.github/workflows/daily.yml`: every morning, the full refresh for each league. Site data goes to `site-data`;
+  model artifacts and `history/` go to `main`.
 * `.github/workflows/live.yml`: updates the site within a few minutes of every final (`hike2vec/live.py`).
   GitHub's cron is best-effort and can go hours without firing, so a live run doesn't just look once. While games
   are in progress or kick off within two hours, it polls ESPN's scoreboard every minute (up to 45 minutes) and
   refreshes as soon as a game ends that the site doesn't have, in whichever league it ended. The refresh takes about a minute, then the run
-  commits and redeploys. At the end of each run, if games are still going, it starts its own next run, so one cron
-  firing carries the updates through a whole slate. With no games near, a run takes a few seconds and installs
+  publishes and redeploys. At the end of each run, if games are still going, it starts its own next run, so one cron
+  firing carries the updates through a whole slate. A chain stops after 32 runs in a row (about a day), so a run that
+  wrongly thinks games are on can't loop forever; the next cron firing starts a fresh chain. With no games near, a run takes a few seconds and installs
   nothing. Games that ended in the last 36 hours are re-fetched on every refresh, in case ESPN corrects a stat.
 * `.github/workflows/retrain.yml`: monthly retrain and backtest for each league, or on demand. The college job also
   restores the NFL data cache, so the prospect models learn from up-to-date NFL careers.
-* `.github/workflows/pages.yml`: deploys `docs/` to GitHub Pages. The other workflows call it after they push.
+* `.github/workflows/pages.yml`: deploys the app from `main` with the data from `site-data`. The other workflows call
+  it after they publish, and it also runs when a push to `main` or `site-data` changes `docs/`.
 * `.github/workflows/tests.yml`: unit tests.
+* `.github/workflows/smoke.yml`: opens both leagues in Chromium and walks the main views (`tests/smoke/smoke.mjs`),
+  when the app changes and after each daily refresh.
 
 Enable Pages once: **Settings → Pages → Source → GitHub Actions**. Link previews and the sitemap use
 `HIKE2VEC_SITE_URL` (default `https://mkearney.github.io/hike2vec`); set it and add `docs/CNAME` if the site gets its
@@ -305,4 +326,6 @@ artifacts/<league>/  fitted models, backtest, style model and names
 history/<league>/    closing lines and pre-kickoff forecasts kept across runs; college also bios, drafts, defensive
                      season stats and recruiting classes (one file per year), and NFL careers
 docs/                static site: index.html (choose a league), assets/ (shared app), nfl/, cfb/
+scripts/site_data.sh publish and fetch the site data (site-data branch)
+tests/smoke/         browser smoke test of both leagues' views
 ```

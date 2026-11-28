@@ -1,12 +1,14 @@
 name: pages
 
-# Deploys docs/ to GitHub Pages. Needs Settings -> Pages -> Source: "GitHub Actions".
-# The daily, live and retrain workflows call this after they push (a push made by a workflow doesn't start other
-# workflows). It also runs on pushes to main that change docs/.
+# Deploys docs/ to GitHub Pages: the app from main and each league's published data from the site-data branch
+# (scripts/site_data.sh). Page shells, share images, team pages and crawl files are built here from that data.
+# Needs Settings -> Pages -> Source: "GitHub Actions".
+# The daily, live and retrain workflows call this after they publish (a push made by a workflow doesn't start other
+# workflows). It also runs on pushes to main or site-data that change docs/ (site-data pushes made by hand).
 
 on:
   push:
-    branches: [main]
+    branches: [main, site-data]
     paths: ["docs/**"]
   workflow_dispatch:
   workflow_call:
@@ -30,6 +32,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: main
+      - name: Published site data (site-data branch)
+        run: scripts/site_data.sh pull
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Page shells, share images, team pages and crawl files for the data being deployed
+        run: |
+          pip install "$(grep -i '^pillow' requirements.txt)"
+          python -m hike2vec site
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

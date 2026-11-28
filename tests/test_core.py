@@ -212,3 +212,28 @@ def test_starter_returns_from_injury():
     inj[0]["status"] = "Out"       # still hurt: the fill-in keeps it
     s = pipeline.project_starters(qb.QBBook(), hist, inj, qg, 2026, depth, ["26"], {"26": {"D", "L"}})
     assert s["26"]["qb_id"] == "L"
+
+
+def test_team_pages(tmp_path, monkeypatch):
+    import json
+
+    from hike2vec import share, site
+    monkeypatch.setattr(site, "SITE_ROOT", tmp_path)
+    monkeypatch.setattr(share, "SITE_ROOT", tmp_path)
+    d = tmp_path / "cfb" / "data"
+    d.mkdir(parents=True)
+    (d / "ratings.json").write_text(json.dumps({"updated": "2026-11-28 05:38 UTC", "teams": [
+        {"rank": 1, "team": "Wake Forest", "name": "Wake Forest Demon Deacons", "slug": "wake-forest", "w": 10, "l": 1,
+         "conf": "FBS", "div": "ACC", "power": 24.55, "epa_o": 0.2841, "rank_cfp": 8, "p_playoffs": 0.95, "qb": "Gio Lopez"},
+        {"rank": 86, "team": "South Dakota State", "slug": "south-dakota-state", "w": 9, "l": 2, "conf": "FCS", "power": 3.0}]}))
+    stale = tmp_path / "cfb" / "team" / "gone" / "index.html"
+    stale.parent.mkdir(parents=True)
+    stale.write_text("old")
+    slugs = site.write_team_pages()
+    assert slugs["cfb"] == ["wake-forest", "south-dakota-state"] and slugs["nfl"] == [] and not stale.exists()
+    page = (tmp_path / "cfb" / "team" / "wake-forest" / "index.html").read_text()
+    assert 'href="../../#/team/wake-forest"' in page and "<h1>Wake Forest Demon Deacons</h1>" in page
+    assert "<td>#1 in Division I</td>" in page and "<td>+0.284</td>" in page and "<td>95 percent</td>" in page
+    assert "<td>#86 in Division I</td>" in (tmp_path / "cfb" / "team" / "south-dakota-state" / "index.html").read_text()
+    site.write_crawl_files({}, slugs)
+    assert "/cfb/team/south-dakota-state/</loc>" in (tmp_path / "sitemap.xml").read_text()

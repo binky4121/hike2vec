@@ -5,9 +5,10 @@ name: live
 # GitHub's cron is best-effort (it can go hours without firing), so a run doesn't just look once: while games are in
 # progress or about to kick off it polls ESPN's scoreboards every minute, for up to 45 minutes, and refreshes as soon
 # as a game ends that the site doesn't have yet (only the leagues with new finals, then commit and deploy). At the end
-# of every run, if games are still going or start within two hours, it starts its own next run. One cron firing
-# carries the updates through a whole slate; with no games near, a run takes a few seconds. The checks use only the
-# standard library.
+# of every run, if games are still going or start within two hours, it starts its own next run, up to 32 in a row
+# (about a day): a chain that somehow never ends stops there, and the next cron firing starts a fresh one. One cron
+# firing carries the updates through a whole slate; with no games near, a run takes a few seconds. The checks use only
+# the standard library. Site data goes to the site-data branch (scripts/site_data.sh), not to main.
 
 on:
   schedule:
@@ -22,6 +23,10 @@ on:
         description: "Leagues to refresh when forcing (space-separated)"
         type: string
         default: "nfl cfb"
+      chain:
+        description: "How many runs in a row have started this one (set by the run itself)"
+        type: string
+        default: "0"
 
 permissions:
   contents: write
@@ -79,6 +84,9 @@ jobs:
       # A league with no data cache yet would download every season since 2008 here (40 minutes for college),
       # holding up every other league's updates. Live runs skip it; the daily refresh, with a longer timeout,
       # builds the cache.
+      - name: Published site data (site-data branch)
+        if: steps.watch.outputs.updated == 'true'
+        run: scripts/site_data.sh pull
       - name: Live refresh
         if: steps.watch.outputs.updated == 'true'
         env:
@@ -113,23 +121,28 @@ jobs:
         run: |
           git config user.name "Michael W. Kearney"
           git config user.email "13401460+mkearney@users.noreply.github.com"
+          msg="Live update (${LEAGUES// /, }) $(date -u '+%F %H:%M')"
+          scripts/site_data.sh push "$msg" $LEAGUES
           for lg in $LEAGUES; do git add artifacts/$lg history/$lg; done
-          git add docs
           git diff --cached --quiet && exit 0
-          git commit -q -m "Live update (${LEAGUES// /, }) $(date -u '+%F %H:%M')"
-          # if main moved while this ran, keep this run's data and rebuild the page shells from the newest code
+          git commit -q -m "$msg"
+          # if main moved while this ran, keep this run's artifacts and history
           git pull --rebase -X theirs --autostash
-          python -m hike2vec site
-          git add docs
-          git diff --cached --quiet || git commit -q -m "Page shells"
           git push
       - name: Keep going while games are on
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
+          CHAIN: ${{ inputs.chain }}
         run: |
+          chain=${CHAIN//[^0-9]/}
+          next=$(( ${chain:-0} + 1 ))
+          if [ "$next" -gt 32 ]; then
+            echo "::warning::$((next - 1)) runs in a row; not starting another (the next cron firing starts a new chain)"
+            exit 0
+          fi
           if python -m hike2vec active 120; then
-            gh workflow run live.yml --ref main --repo "${{ github.repository }}"
+            gh workflow run live.yml --ref main --repo "${{ github.repository }}" -f chain="$next"
           fi
 
   deploy:

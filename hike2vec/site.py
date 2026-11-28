@@ -302,6 +302,66 @@ def chooser_page(summaries: dict | None = None) -> str:
 """
 
 
+def team_page(league: str, t: dict, updated: str | None = None) -> str:
+    """One static page per team (docs/<league>/team/<slug>/): the team's line from today's ratings in plain HTML, so
+    search engines can index every team (the app's own team views are #/team/... routes, which they can't) and a shared
+    link shows the team's numbers. It links straight into the app's full team page."""
+    L, e = LEAGUES[league], html.escape
+    pro = league in PRO_LEAGUES
+    f = lambda v, d=1: "" if v is None else f"{v:.{d}f}"  # noqa: E731
+    sg = lambda v, d=1: "" if v is None else (lambda x: f"{'+' if x > 0 else '−' if x < 0 else ''}{abs(x):.{d}f}")(round(v, d))  # noqa: E731
+    pct = lambda v: "" if v is None else f"{100 * v:.0f} percent"  # noqa: E731
+    name, slug = t["team"], t["slug"]
+    record = f"{t.get('w', 0)}-{t.get('l', 0)}" + (f"-{t['t']}" if t.get("t") else "")
+    where = "the NFL" if pro else "Division I"          # college ranks run across FBS and FCS together
+    desc = (f"{t.get('name') or name} power rating: #{t['rank']} in {where}, {sg(t.get('power'))} Power, {record}. "
+            f"Offense, defense, EPA per play, quarterback, schedule, and playoff odds, updated as games finish.")
+    title = f"{name} {'' if pro else 'football '}ratings and forecasts · hike2vec".replace("  ", " ")
+    rows = [("Rank", f"#{t['rank']} in {where}"), ("Record", record),
+            ("Conference" if not pro else "Division", t.get("div") or ""), ("Subdivision", "" if pro else t.get("conf") or ""),
+            ("CFP ranking", f"#{t['rank_cfp']}" if t.get("rank_cfp") else ""), ("AP ranking", f"#{t['rank_ap']}" if t.get("rank_ap") else ""),
+            ("Power", sg(t.get("power"))), ("Adjusted points scored", f(t.get("off"))), ("Adjusted points allowed", f(t.get("def"))),
+            ("Offense EPA per play", sg(t.get("epa_o"), 3)), ("Defense EPA per play", sg(t.get("epa_d"), 3)),
+            ("Strength of schedule", sg(t.get("sos"))), ("Expected starting QB", t.get("qb") or ""),
+            ("Projected wins", f(t.get("proj_w"))), ("Playoff odds", pct(t.get("p_playoffs")))]
+    table = "".join(f"<tr><th>{k}</th><td>{e(str(v))}</td></tr>" for k, v in rows if v not in ("", None))
+    return head(title=title, desc=desc, path=f"{league}/team/{slug}/", root="../../../", img=None, stamp=None, img_alt="",
+                S={}, league=league) + f'''<body data-league="{league}">
+  <header class="topbar"><div class="wrap topbar-inner"><a class="brand" href="../../../" aria-label="hike2vec home">{LOGO}</a>
+    <nav class="nav" aria-label="Sections"><a href="../../#/ratings">{L['name']} ratings</a></nav></div></header>
+  <main class="wrap team-static">
+    <h1>{e(t.get('name') or name)}</h1>
+    <p>{e(desc)}</p>
+    <a class="open" href="../../#/team/{slug}">Open the full {e(name)} page: Power through the season, schedule, players, and injuries →</a>
+    <table><tbody>{table}</tbody></table>
+    <p class="muted small">{"Updated " + e(str(updated)) + ". " if updated else ""}Power is how many points {e(name)} would beat {AVG_TEAM[league]} by on a neutral field (0 = average). EPA per play is expected points added: offense higher is better, defense lower is better.</p>
+  </main>
+  <footer class="wrap footer"><span>hike2vec · {L['full']}</span><a href="https://github.com/mkearney/hike2vec">source</a></footer>
+</body>
+</html>
+'''
+
+
+def write_team_pages() -> dict[str, list[str]]:
+    """Writes docs/<league>/team/<slug>/index.html for every team in each league's ratings. Returns the slugs."""
+    import shutil
+    from .share import _load
+    out = {}
+    for lg in LEAGUES:
+        r = _load(lg, "ratings.json") or {}
+        base = SITE_ROOT / lg / "team"
+        shutil.rmtree(base, ignore_errors=True)
+        out[lg] = []
+        for t in r.get("teams") or []:
+            if not t.get("slug") or not t.get("team"):
+                continue
+            d = base / t["slug"]
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "index.html").write_text(team_page(lg, t, r.get("updated")))
+            out[lg].append(t["slug"])
+    return out
+
+
 def write():
     from .share import build
     summaries = build()
@@ -314,16 +374,18 @@ def write():
     a = SITE_ROOT / "assets"
     if not (a / "icon-512.png").exists():
         brand.icons(a)
-    write_crawl_files(summaries)
+    write_crawl_files(summaries, write_team_pages())
 
 
-def write_crawl_files(summaries: dict):
-    """robots.txt, sitemap.xml and llms.txt (a plain-text guide for AI tools)."""
+def write_crawl_files(summaries: dict, teams: dict[str, list[str]] | None = None):
+    """robots.txt, sitemap.xml (with every team page) and llms.txt (a plain-text guide for AI tools)."""
     from .share import SITE_URL
     (SITE_ROOT / "robots.txt").write_text(f"User-agent: *\nAllow: /\n\nSitemap: {SITE_URL}/sitemap.xml\n")
     pages = [("", summaries.get("home", {}))] + [(f"{lg}/", summaries.get(lg, {})) for lg in LEAGUES]
+    pages += [(f"{lg}/team/{slug}/", summaries.get(lg, {})) for lg, slugs in (teams or {}).items() for slug in slugs]
     urls = "".join(f"  <url><loc>{SITE_URL}/{p}</loc>" + (f"<lastmod>{S['iso']}</lastmod>" if S.get("iso") else "")
-                   + "<changefreq>hourly</changefreq></url>\n" for p, S in pages)
+                   + ("<changefreq>hourly</changefreq>" if "/team/" not in p else "<changefreq>daily</changefreq>")
+                   + "</url>\n" for p, S in pages)
     (SITE_ROOT / "sitemap.xml").write_text('<?xml version="1.0" encoding="UTF-8"?>\n'
                                            f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n{urls}</urlset>\n')
     lines = ["# hike2vec", "",
