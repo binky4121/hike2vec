@@ -230,6 +230,9 @@ an input.
 The baseline is the same two stages as plain logistic and linear models on position, weight, class, a power-
 conference flag, and team strength. ESPN's board is built after the combine, pro days, and interviews, and it
 orders drafted players far better; the model sees box scores only, months earlier. The two boards agree at 0.57.
+Blending them doesn't help: with the model's share of the blend chosen on earlier drafts only, the blend orders the
+2015–2026 drafts at 0.81, no better than ESPN's board alone, and even with hindsight the best mix (5 percent model)
+adds 0.0005. By draft day, ESPN's board already reflects what the box scores show (`prospects.blend_vs_espn`).
 The model orders receivers and running backs best (0.58), then quarterbacks (0.54), tight ends (0.47),
 linebackers (0.43), defensive linemen (0.41), and defensive backs (0.34). Recruiting grades and a post-combine
 version were tried and left out: recruiting added nothing on top of team and school, and ESPN's combine numbers

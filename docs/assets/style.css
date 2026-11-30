@@ -398,6 +398,11 @@ h2.day { margin: 22px 0 10px; font-size: 16px; }
   .nav { order: 3; flex-basis: 100%; flex-wrap: wrap; overflow: visible; margin-left: -11px; }
 }
 @media (max-width: 640px) {
+  /* Prospects "Draft by draft": headers wrap and the Picks count goes, so the ESPN column stays on screen */
+  .dbd-card { padding-left: 14px; padding-right: 14px; }
+  .dbd th { white-space: normal; }
+  .dbd th, .dbd td { padding-left: 4px; padding-right: 4px; }
+  .dbd .picks { display: none; }
   .seg { flex-wrap: nowrap; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
   .seg::-webkit-scrollbar { display: none; }
   .seg button { flex: none; padding: 5px 9px; }
