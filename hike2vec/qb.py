@@ -11,6 +11,7 @@ changes when someone else takes the snaps.
 """
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 
 import numpy as np
@@ -136,3 +137,72 @@ def baseline_now(book: QBBook, hist: dict, team: str, season: int) -> float:
     w = np.array([BASE_DECAY ** (len(h) - 1 - i) for i in range(len(h))])
     vals = np.array([book.value(p, season)[0] for _, p in h])
     return float((w * vals).sum() / w.sum())
+
+
+# ------------------------------------------------------------------ injured starters coming back
+# A team's regular starter: at least REG_MIN of its last REG_GAMES starts, including the latest one before he went out.
+REG_GAMES, REG_MIN = 8, 5
+# Return times are measured on above-average regulars only. Below-average regulars who lose the job often never get it
+# back that season (they were benched), and a player on the injury report wasn't benched.
+RETURN_MIN_VAL = 0.0
+RETURN_TAIL = 4         # from this many weeks out on, one pooled weekly return rate (few cases are out that long)
+IR_MIN_WEEKS = 4        # injured reserve (and PUP, NFI) means at least four games out
+IR_STATUSES = {"Injured Reserve", "Reserve/Injured", "Injured Reserve - Designated For Return",
+               "Physically Unable to Perform", "Non Football Injury"}
+SEASON_OVER = re.compile(r"season-ending|out for the season|for the (rest|remainder) of the season|"
+                         r"miss the (rest|remainder) of the season", re.I)
+
+
+def absences(qbp: pd.DataFrame, games: pd.DataFrame) -> pd.DataFrame:
+    """Every time a regular starter missed a game: how many calendar weeks until he started again that season
+    (back=True), or until the team's last game of the season (back=False, still out). qb_val is his value going into
+    his last start before the absence."""
+    g = games[games["home_pts"].notna()][["event_id", "date", "season"]]
+    x = qbp[["event_id", "team", "qb_id", "qb_val"]].merge(g, on="event_id")
+    x["date"] = pd.to_datetime(x["date"], utc=True)
+    rows = []
+    for team, d in x.sort_values("date").groupby("team"):
+        ids = [i if isinstance(i, str) else None for i in d["qb_id"]]
+        vals, dates, seas = d["qb_val"].tolist(), d["date"].tolist(), d["season"].tolist()
+        for i in range(REG_GAMES, len(ids)):
+            reg = ids[i - 1]
+            if (reg is None or ids[i] is None or ids[i] == reg or seas[i - 1] != seas[i]
+                    or ids[i - REG_GAMES:i].count(reg) < REG_MIN):
+                continue
+            later = [j for j in range(i + 1, len(ids)) if seas[j] == seas[i]]
+            j = next((j for j in later if ids[j] == reg), None)
+            if j is not None:
+                weeks, back = max(1, round((dates[j] - dates[i]).days / 7)), True
+            else:
+                weeks, back = round((dates[later[-1]] - dates[i]).days / 7) if later else 0, False
+            rows.append({"team": team, "season": seas[i], "qb_id": reg, "qb_val": vals[i - 1], "weeks": weeks,
+                         "back": back})
+    return pd.DataFrame(rows, columns=["team", "season", "qb_id", "qb_val", "weeks", "back"])
+
+
+def return_curve(ab: pd.DataFrame, weeks: int = 30) -> np.ndarray:
+    """P(back by k calendar weeks after the first missed game), k = 0..weeks. Kaplan-Meier on above-average regulars:
+    a separate weekly rate for each of the first weeks, then one pooled rate from RETURN_TAIL weeks on."""
+    a = ab[ab["qb_val"] > RETURN_MIN_VAL]
+    k, back = a["weeks"].to_numpy(int), a["back"].to_numpy(bool)
+    h = np.zeros(weeks + 1)
+    for w in range(1, RETURN_TAIL):
+        risk = (k >= w).sum()
+        h[w] = ((k == w) & back).sum() / risk if risk else 0.0
+    risk = np.clip(k - RETURN_TAIL + 1, 0, None).sum()          # weeks at risk, RETURN_TAIL weeks out and later
+    h[RETURN_TAIL:] = (back & (k >= RETURN_TAIL)).sum() / risk if risk else 0.0
+    return 1 - np.cumprod(1 - h)
+
+
+def p_back(curve: np.ndarray, k_out: int, k: int, ir: bool = False) -> float:
+    """P(a regular who first missed a game at week 0, and was still out at week k_out, is back by week k)."""
+    def surv(w):
+        w = int(min(max(w, 0), len(curve) - 1))
+        if ir and w < IR_MIN_WEEKS:
+            return 1.0
+        s = 1 - float(curve[w])
+        return s / (1 - float(curve[IR_MIN_WEEKS - 1])) if ir else s
+    if k <= k_out:
+        return 0.0
+    s0 = surv(k_out)
+    return float(1 - surv(k) / s0) if s0 > 0 else 0.0

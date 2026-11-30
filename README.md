@@ -58,7 +58,8 @@ A team's offensive EPA correlates with its points at about 0.75 per game, in lin
 * **Who starts** (for games not yet played): a quarterback ESPN's latest report says will start; then the regular
   back from injury (the depth chart's QB1, healthy, with more starts this season than the fill-in); then the latest
   starter if he's still on the roster and not listed out; then the depth chart; then whoever has thrown the most. A
-  player who has been released or traded is never picked.
+  player who has been released or traded is never picked. That starter prices the next game and sets Power. The
+  playoff simulation also gives an injured regular a chance of coming back each week (see Playoff odds).
 * **Linear game model:** ridge regression of the home margin on the two teams' differences in net points and net EPA
   (this season and last, each also scaled by games played), Elo, Kalman, quarterbacks, rest, travel, and home field.
 * **Matchup network:** a small multilayer perceptron (two hidden layers, five seeds) on both teams' feature vectors.
@@ -116,6 +117,19 @@ the NFL format (three wild cards since 2020, two before). Ties go to head-to-hea
 then a coin flip; the official tiebreakers have more steps that rarely matter, and once the regular season ends the
 official seeds are used. The higher seed hosts until the neutral-site Super Bowl, and games already played are locked
 in.
+
+Injured starters get a chance to come back. When a team's regular quarterback (at least five of its last eight starts)
+has missed its latest games and is on the injury report, each simulated season draws a date for his return. Every
+game after that date, playoffs included, is played with him, and every game before it with the fill-in. The odds come
+from every time an above-average regular missed a game since 2008 (`qb.absences`, `qb.return_curve`): about a third
+start the next week, 57 percent within two weeks, 69 percent within four, and after that about 12 percent of those
+still out come back each week. Only
+above-average regulars count, because below-average ones who lose the job often never get it back (46 percent didn't
+that season, against 26 percent for the rest), which looks like benchings, and a player on the injury report wasn't
+benched. The chance is conditioned on how long he has been out already. Injured reserve means no return for four weeks,
+a report that calls the injury season-ending means no return at all, and a report that names the fill-in as the
+starter rules out the next game. ESPN's game summaries only carry today's injury report, so there's no injury history
+to fit this to; starts are what's left.
 
 ## Team styles
 

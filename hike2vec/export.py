@@ -7,7 +7,7 @@ import json
 import numpy as np
 import pandas as pd
 
-from . import cfp, espn, model, players, playoffs, style
+from . import cfp, espn, model, players, playoffs, qb, style
 from .config import ARTIFACTS, COLLEGE, ESPN_SLUG, HIST, SITE_DATA, regular_weeks
 from .features import CUR
 from .pipeline import (FORECASTS, blend_predict, log, margin_matrices, pair_table, slug, team_meta,
@@ -193,13 +193,25 @@ def publish(st: dict):
 
     # ---------------------------------------------------------------- playoffs
     I = {t: i for i, t in enumerate(TEAMS)}
-    MH, MN = MM["reg_home"], MM["reg_neutral"]
-    PH_, PN_ = MM["post_home"], MM["post_neutral"]
+    # injured regular starters: margins with and without them, and their chance of being back by any date
+    back = {} if COLLEGE else _returns(st, G, up, S, TEAMS)
+    back_p: dict[str, dict] = {}
+    MMq = {(False, False): MM}
+    if back:
+        reg = states.copy()
+        for t in back:
+            q = st["starters"][t]
+            reg.loc[reg["team"] == t, ["qb_val", "qb_delta"]] = [q["reg_val"], q["reg_delta"]]
+        wk_m = min(wk_now, regular_weeks(S))
+        MMq[(True, True)] = margin_matrices(M, meta, reg, S, wk_m, TEAMS)
+        MMq[(True, False)] = margin_matrices(M, meta, reg, S, wk_m, TEAMS, states_b=states)
+        MMq[(False, True)] = margin_matrices(M, meta, states, S, wk_m, TEAMS, states_b=reg)
 
-    def margin_fn(h, a, neutral, playoff):
+    def margin_fn(h, a, neutral, playoff, qh=False, qa=False):
+        X = MMq[(bool(qh), bool(qa))]
         if playoff:
-            return (PN_ if neutral else PH_)[I[h], I[a]]
-        return (MN if neutral else MH)[I[h], I[a]]
+            return X["post_neutral" if neutral else "post_home"][I[h], I[a]]
+        return X["reg_neutral" if neutral else "reg_home"][I[h], I[a]]
     n_sims = 10000 if st.get("mode") != "fast" else 2000
     if COLLEGE:
         sim, ranks = _cfp(st, TEAMS, TM, P, states, margin_fn, sigma, n_sims)
@@ -217,8 +229,14 @@ def publish(st: dict):
                 if r.home_id in I and r.away_id in I:
                     played_post[frozenset((I[r.home_id], I[r.away_id]))] = I[r.home_id] if r.home_pts > r.away_pts else I[r.away_id]
         sim = playoffs.simulate(done_reg, rem, margin_fn, sigma, tau, S, n_sims=n_sims, official_seeds=official,
-                                played_post=played_post)
+                                played_post=played_post, back=back)
         sim["official"] = official
+        # each injured regular's chance of being back for his team's next game and for the wild-card round
+        wc = playoffs.round_dates(done_reg, rem)[0]
+        for t, f in back.items():
+            nxt = up[(up["season"] == S) & ((up["home_id"] == t) | (up["away_id"] == t))]
+            d = pd.to_datetime(nxt["date"], utc=True).min() if len(nxt) else None
+            back_p[t] = {"next": f(d) if d is not None else None, "playoffs": f(wc)}
     sim_by = {t["id"]: t for t in sim["teams"]}
 
     # ---------------------------------------------------------------- styles
@@ -266,6 +284,9 @@ def publish(st: dict):
                      "qb_pts": _r(_qb_points(M, meta, states, t, stq, REF), 2),
                      "qb_changed": stq.get("changed"), "qb_usual": full.get(stq.get("usual_id")) or stq.get("usual_name"),
                      "qb_usual_status": stq.get("usual_status"),
+                     **({"qb_reg": full.get(stq["reg_id"]) or stq.get("reg_name"), "qb_reg_status": stq.get("reg_status"),
+                         "qb_reg_next": _r(back_p[t]["next"], 3), "qb_reg_po": _r(back_p[t]["playoffs"], 3)}
+                        if t in back_p else {}),
                      "off_arch": so.get("offense_arch"), "def_arch": so.get("defense_arch"),
                      "proj_w": _r(sm.get("proj_w"), 1), "p_playoffs": _r(sm.get("p_playoffs"), 4), "p_div": _r(sm.get("p_div"), 4),
                      "p_bye": _r(sm.get("p_bye"), 4), "p_sb": _r(sm.get("p_r_sb", sm.get("p_final")), 4),
@@ -367,6 +388,36 @@ def _qb_points(M, meta, states, team, stq, ref) -> float:
     a = blend_predict(M, meta, pair_table(s, pairs, 0.0, 0, 10)).mean()
     b = blend_predict(M, meta, pair_table(alt, pairs, 0.0, 0, 10)).mean()
     return float(a - b)
+
+
+def _returns(st, G, up, S, teams) -> dict:
+    """Team -> f(date): the chance its injured regular starter is back by then. Weeks count from his first missed
+    game; he's known to be out through his latest missed game, through the next game when a report names the fill-in
+    as the starter, and for the season when a report calls it season-ending."""
+    curve = st.get("qb_return")
+    if curve is None:
+        return {}
+    out = {}
+    for t in teams:
+        q = st["starters"].get(t, {})
+        m = q.get("reg_missed", 0)
+        g = G[(G["season"] == S) & ((G["home_id"] == t) | (G["away_id"] == t)) & G["home_pts"].notna()]
+        if not q.get("reg_id") or m < 1 or len(g) < m or q.get("reg_done"):
+            continue
+        dates = pd.to_datetime(g["date"], utc=True).sort_values()
+        first, last = dates.iloc[-m], dates.iloc[-1]
+        k_out = round((last - first).days / 7)
+        nxt = up[(up["season"] == S) & ((up["home_id"] == t) | (up["away_id"] == t))]
+        locked = pd.to_datetime(nxt["date"], utc=True).min() if q.get("named") and len(nxt) else None
+
+        def f(d, first=first, k_out=k_out, ir=bool(q.get("reg_ir")), locked=locked):
+            d = pd.Timestamp(d)
+            d = d.tz_localize("UTC") if d.tzinfo is None else d
+            if locked is not None and d <= locked:
+                return 0.0
+            return qb.p_back(curve, k_out, max(1, round((d - first).days / 7)), ir)
+        out[t] = f
+    return out
 
 
 def _official_seeds(season: int):

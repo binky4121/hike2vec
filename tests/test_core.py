@@ -237,3 +237,62 @@ def test_team_pages(tmp_path, monkeypatch):
     assert "<td>#86 in Division I</td>" in (tmp_path / "cfb" / "team" / "south-dakota-state" / "index.html").read_text()
     site.write_crawl_files({}, slugs)
     assert "/cfb/team/south-dakota-state/</loc>" in (tmp_path / "sitemap.xml").read_text()
+
+
+def test_return_curve_and_p_back():
+    # two back after a week, one after two, one still out at five weeks; below-average regulars are left out
+    ab = pd.DataFrame({"qb_val": [0.1, 0.1, 0.1, 0.1, -0.2], "weeks": [1, 1, 2, 5, 1], "back": [True, True, True, False, True]})
+    c = qb.return_curve(ab, weeks=8)
+    assert np.allclose(c[:4], [0.0, 0.5, 0.75, 0.75]) and np.allclose(c[4:], 0.75)
+    curve = np.array([0.0, 0.3, 0.5, 0.6, 0.7, 0.75, 0.8, 0.85, 0.9])
+    assert np.isclose(qb.p_back(curve, 0, 1), 0.3) and qb.p_back(curve, 2, 2) == 0.0
+    assert np.isclose(qb.p_back(curve, 2, 4), 1 - 0.3 / 0.5)                 # still out two weeks in
+    assert all(np.diff([qb.p_back(curve, 0, k) for k in range(1, 9)]) >= 0)
+    assert qb.p_back(curve, 0, 3, ir=True) == 0.0 and np.isclose(qb.p_back(curve, 0, 5, ir=True), 1 - 0.25 / 0.4)
+
+
+def test_absences_from_starts():
+    # team A: R starts eight, misses two, comes back; team B: R starts eight, misses the last two of the season
+    rows, games = [], []
+    for team, seq in (("A", ["R"] * 8 + ["F", "F", "R"]), ("B", ["S"] * 8 + ["G", "G"])):
+        for i, p in enumerate(seq):
+            ev = f"{team}{i}"
+            games.append({"event_id": ev, "date": f"2025-09-{7 + i:02d}T17:00Z", "season": 2025, "home_pts": 20})
+            rows.append({"event_id": ev, "team": team, "qb_id": p, "qb_val": 0.05})
+    for g in games:      # one game a week
+        d = pd.Timestamp(g["date"])
+        g["date"] = (pd.Timestamp("2025-09-07T17:00Z") + pd.Timedelta(days=7 * (d.day - 7))).isoformat()
+    ab = qb.absences(pd.DataFrame(rows), pd.DataFrame(games)).set_index("team")
+    assert ab.loc["A", "back"] and ab.loc["A", "weeks"] == 2 and ab.loc["A", "qb_id"] == "R"
+    assert not ab.loc["B", "back"] and ab.loc["B", "weeks"] == 1
+
+
+def test_starter_flags_an_injured_regular():
+    from hike2vec import pipeline
+    qg = pd.DataFrame({"season": [2026] * 2, "off": ["25"] * 2, "passer_id": ["P", "J"], "db": [400, 35], "name": ["B.Purdy", "M.Jones"]})
+    hist = {"25": [(2026, "P")] * 10 + [(2026, "J")]}
+    inj = [{"team_id": "25", "id": "P", "pos": "QB", "status": "Out", "detail": "ankle", "date": None},
+           {"team_id": "25", "id": "J", "pos": "QB", "status": "Active", "detail": "", "date": None}]
+    s = pipeline.project_starters(qb.QBBook(), hist, inj, qg, 2026, {}, ["25"], {"25": {"P", "J"}})["25"]
+    assert s["qb_id"] == "J" and s["reg_id"] == "P" and s["reg_missed"] == 1 and not s["reg_ir"] and not s["reg_done"]
+    inj[0]["detail"] = "Purdy suffered a season-ending ankle injury."
+    s = pipeline.project_starters(qb.QBBook(), hist, inj, qg, 2026, {}, ["25"], {"25": {"P", "J"}})["25"]
+    assert s["reg_done"]
+    inj[0]["status"] = "Active"       # healthy but not starting: benched, no comeback modeled
+    s = pipeline.project_starters(qb.QBBook(), hist, inj, qg, 2026, {}, ["25"], {"25": {"P", "J"}})["25"]
+    assert "reg_id" not in s
+
+
+def test_injured_regular_coming_back_lifts_playoff_odds():
+    done = pd.DataFrame(columns=["home_id", "away_id", "margin", "date"])
+    rem = pd.DataFrame({"home_id": ["2"], "away_id": ["15"], "neutral": [False], "date": ["2027-01-03T18:00Z"]})
+
+    def margin_fn(h, a, neutral, playoff, qh=False, qa=False):
+        return 12.0 * (h == "25" and qh) - 12.0 * (a == "25" and qa)
+    out = {}
+    for name, f in (("out", lambda d: 0.0), ("back", lambda d: 1.0)):
+        sim = playoffs.simulate(done, rem, margin_fn, 11.8, {}, 2026, n_sims=2000, back={"25": f})
+        out[name] = {t["id"]: t for t in sim["teams"]}["25"]["p_champ"]
+    assert out["back"] > 2 * out["out"]
+    rd = playoffs.round_dates(done, rem)
+    assert [(d - pd.Timestamp("2027-01-03T18:00Z")).days for d in rd] == [7, 14, 21, 35]
