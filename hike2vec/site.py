@@ -286,13 +286,19 @@ def chooser_page(summaries: dict | None = None) -> str:
       const dark = root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
       root.dataset.theme = dark ? "light" : "dark";
       try {{ localStorage.setItem("hike2vec-theme", root.dataset.theme); }} catch (e) {{}}
+      relogo();
     }});
+    // logos: ESPN's dark-background version on a dark page, the usual one if it won't load (as in app.js)
+    const isDark = () => root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+    const logoSrc = (u) => isDark() ? u.replace(/(espncdn\\.com\\/i\\/teamlogos\\/[a-z]+)\\/500\\//, "$1/500-dark/") : u;
+    const relogo = () => document.querySelectorAll("img[data-logo]").forEach((i) => {{ i.style.visibility = ""; i.src = logoSrc(i.dataset.logo); }});
+    matchMedia("(prefers-color-scheme: dark)").addEventListener("change", relogo);
     const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({{"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}}[c]));
     for (const lg of {json.dumps(list(LEAGUES))}) {{
       fetch(lg + "/data/ratings.json", {{ cache: "no-cache" }}).then((r) => r.ok ? r.json() : null).then((d) => {{
         if (!d) return;
         document.getElementById("top-" + lg).innerHTML = "<b>Top 5 today</b>" + d.teams.slice(0, 5).map((t) =>
-          `<span class="row">${{t.logo ? `<img class="logo" src="${{esc(t.logo)}}" alt="" loading="lazy">` : ""}}<span>${{t.rank}}. ${{esc(t.team)}}</span></span>`).join("");
+          `<span class="row">${{t.logo ? `<img class="logo" src="${{esc(logoSrc(t.logo))}}" data-logo="${{esc(t.logo)}}" alt="" loading="lazy" onerror="if(this.src!==this.dataset.logo){{this.src=this.dataset.logo}}else{{this.style.visibility='hidden'}}">` : ""}}<span>${{t.rank}}. ${{esc(t.team)}}</span></span>`).join("");
       }}).catch(() => {{}});
     }}
   }})();

@@ -40,7 +40,13 @@
   };
   const ord = (n) => { n = Math.round(n); const s = ["th", "st", "nd", "rd"], v = n % 100; return n + (s[(v - 20) % 10] || s[v] || s[0]); };
   const slugify = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-  const logo = (t, cls = "") => (t && t.logo ? `<img class="logo ${cls}" src="${esc(t.logo)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">` : `<span class="logo ${cls}"></span>`);
+  // team logos: ESPN's dark-background version when the page is dark (navy and black logos vanish otherwise), and the
+  // usual one if a dark version won't load. relogo() swaps every logo on the page when the theme changes.
+  const isDark = () => { const t = document.documentElement.dataset.theme; return t ? t === "dark" : matchMedia("(prefers-color-scheme: dark)").matches; };
+  const logoSrc = (u) => (isDark() ? u.replace(/(espncdn\.com\/i\/teamlogos\/[a-z]+)\/500\//, "$1/500-dark/") : u);
+  const LOGO_ERR = `onerror="if(this.src!==this.dataset.logo){this.src=this.dataset.logo}else{this.style.visibility='hidden'}"`;
+  const logo = (t, cls = "") => (t && t.logo ? `<img class="logo ${cls}" src="${esc(logoSrc(t.logo))}" data-logo="${esc(t.logo)}" alt="" loading="lazy" ${LOGO_ERR}>` : `<span class="logo ${cls}"></span>`);
+  const relogo = () => document.querySelectorAll("img[data-logo]").forEach((i) => { i.style.visibility = ""; i.src = logoSrc(i.dataset.logo); });
   const art = (k) => { const t = document.getElementById("art-" + k); return t ? t.innerHTML : ""; };
   const erf = (x) => { const t = 1 / (1 + 0.3275911 * Math.abs(x)); const y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x); return x >= 0 ? y : -y; };
   const Phi = (z) => 0.5 * (1 + erf(z / Math.SQRT2));
@@ -141,7 +147,9 @@
     const dark = root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
     root.dataset.theme = dark ? "light" : "dark";
     try { localStorage.setItem("hike2vec-theme", root.dataset.theme); } catch (e) { /* ignore */ }
+    relogo();
   });
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", relogo);
   const routes = { ratings: viewRatings, team: viewTeam, players: viewPlayers, player: viewPlayer, playoffs: viewPlayoffs, prospects: viewProspects,
     matchup: viewMatchup, games: viewGames, styles: viewStyles, method: viewMethod };
   const NAV = { team: "ratings", player: "players" };
@@ -361,7 +369,7 @@
           <a href="#/matchup?a=${encodeURIComponent(name)}">Open in Matchup Lab →</a></div>
       </div>
       <div class="section">${qbNote}<div class="tiles">${tiles}</div></div>
-      <div class="section grid g2">
+      <div class="section grid g2 top">
         <div class="card"><h2>Power through the season</h2><p class="note" style="margin-top:-4px">Power before each week's games, from what was known then.</p><div class="chart" id="hist"></div></div>
         <div class="card flush"><div style="padding:16px 20px 6px"><h2>Schedule</h2><p class="note" style="margin-top:-4px">Win probability for games to come; the forecast made before kickoff for games played.</p></div>
           <div class="tbl-wrap"><table><tbody>${sched}</tbody></table></div></div>
@@ -825,7 +833,7 @@
       return `<div class="game${fin ? " final" : ""}${big ? " featured" : ""}"><div class="g-meta"><span class="small faint ellip" title="${esc(g.note || "")}">${g.note ? `${esc(g.note.replace(/ Presented by.*| presented by.*/, ""))} · ` : ""}${dateFmt(g.date)} · <span class="g-time">${timeFmt(g.date)}</span>${g.neutral ? ` · ${esc(g.city || "neutral")}` : ""}</span>${fin ? `<span class="pill final-pill">Final${g.ot ? "/OT" : ""}</span>` : line}</div>
         ${tr(g.away, 1 - g.p_home, g.away_pts, g.qb_away)}${tr(g.home, g.p_home, g.home_pts, g.qb_home)}
         <div class="prob"><i style="width:${(1 - g.p_home) * 100}%"></i><i style="width:${g.p_home * 100}%"></i></div>
-        <div class="g-foot">${foot.replace(/<\/span>$/, `${pw2}</span>`)}<a class="small" href="#/matchup?a=${encodeURIComponent(g.home)}&b=${encodeURIComponent(g.away)}&site=${g.neutral ? "n" : "a"}&po=${g.stype === 3 ? 1 : 0}">lab →</a></div></div>`;
+        <div class="g-foot">${foot.replace(/<\/span>$/, `${pw2}</span>`)}<a class="small" href="#/matchup?a=${encodeURIComponent(g.home)}&b=${encodeURIComponent(g.away)}&site=${g.neutral ? "n" : "a"}&po=${g.stype === 3 ? 1 : 0}">Lab →</a></div></div>`;
     };
     const byWk = (list) => { const m = new Map(); list.forEach((g) => { if (!m.has(g.label)) m.set(g.label, []); m.get(g.label).push(g); }); return [...m.entries()]; };
     const up = byWk(board).slice(0, 2).map(([l, gs]) => { const nd = gs.filter((g) => g.final).length; return `<div class="wk-head"><h2>${esc(l)}</h2><span class="small faint">${gs.length} games${nd ? ` · ${nd} final` : ""}</span></div><div class="games">${gs.map(gameCard).join("")}</div>`; }).join("");
@@ -867,7 +875,7 @@
       <div class="controls">${seg("blk", [["offense", "Offense"], ["defense", "Defense"]], SS.blk)}
         <select id="ss" aria-label="Season">${seasons.map((s) => `<option ${s === SS.season ? "selected" : ""}>${s}</option>`).join("")}</select>
         <select id="sx" aria-label="X axis"></select><select id="sy" aria-label="Y axis"></select>${CFB ? confSelect("sconf", SS.conf, RATINGS.teams) : ""}</div>
-      <div class="grid g2 top"><div class="card"><div class="map-wrap" id="map"></div></div><div id="archs"></div></div>
+      <div class="grid g2 top"><div class="card"><div class="map-wrap" id="map"></div><p class="note">Each dot is a team. Hover for its numbers, or click to open it; dots in a crowd go unlabeled.</p></div><div id="archs"></div></div>
       <div class="section grid g3" id="dims"></div>`;
     onSeg("blk", (v) => { SS.blk = v; drawStyles(); });
     $("#ss").addEventListener("change", (e) => { SS.season = Number(e.target.value); drawStyles(); });
@@ -875,6 +883,26 @@
     $("#sy").addEventListener("change", (e) => { SS.y = Number(e.target.value); drawStyles(); });
     if (CFB) $("#sconf").addEventListener("change", (e) => { SS.conf = e.target.value; drawStyles(); });
     drawStyles();
+  }
+  // scatter labels go where they have room, outliers first; a crowded dot keeps its hover tooltip and click instead.
+  // Each label tries right, left, above and below its dot and is dropped if every spot hits a dot, a label or an axis title.
+  function placeLabels(svg, W, H, cx, cy) {
+    const box = (e) => { const b = e.getBBox(); return [b.x, b.y, b.x + b.width, b.y + b.height]; };
+    const taken = [...svg.querySelectorAll(":scope > text")].map(box);          // the axis titles
+    const pts = [...svg.querySelectorAll(".pt")].map((g) => { const c = g.querySelector("circle"); return { t: g.querySelector("text"), x: +c.getAttribute("cx"), y: +c.getAttribute("cy") }; });
+    const clash = (b) => b[0] < 2 || b[2] > W - 2 || b[1] < 2 || b[3] > H - 2
+      || taken.some((o) => b[0] < o[2] && o[0] < b[2] && b[1] < o[3] && o[1] < b[3])
+      || pts.some((q) => q.x + 7 > b[0] && q.x - 7 < b[2] && q.y + 7 > b[1] && q.y - 7 < b[3]);     // dot radius 6, plus its outline
+    pts.sort((a, b) => Math.hypot(b.x - cx, b.y - cy) - Math.hypot(a.x - cx, a.y - cy)).forEach((p) => {
+      // the label's real outline, measured at the origin: width, and how far it reaches above and below its baseline
+      const bb = p.t.getBBox(), w = bb.width, up = -bb.y, down = bb.y + bb.height, mid = p.y + (up - down) / 2;
+      const spot = [[p.x + 8, mid, "start", [p.x + 8, mid - up, p.x + 8 + w, mid + down]], [p.x - 8, mid, "end", [p.x - 8 - w, mid - up, p.x - 8, mid + down]],
+        [p.x, p.y - 8 - down, "middle", [p.x - w / 2, p.y - 8 - down - up, p.x + w / 2, p.y - 8]],
+        [p.x, p.y + 8 + up, "middle", [p.x - w / 2, p.y + 8, p.x + w / 2, p.y + 8 + up + down]]].find((s) => !clash(s[3]));
+      if (!spot) { p.t.remove(); return; }
+      p.t.setAttribute("x", spot[0]); p.t.setAttribute("y", spot[1]); p.t.setAttribute("text-anchor", spot[2]); p.t.removeAttribute("visibility");
+      taken.push(spot[3]);
+    });
   }
   function drawStyles() {
     const N = STYLE.names[SS.blk], key = SS.blk === "offense" ? "off" : "def", ak = SS.blk === "offense" ? "oa" : "da";
@@ -885,9 +913,12 @@
     const X = (v) => P + ((sc(v) + 3) / 6) * (W - 2 * P), Y = (v) => H - P - ((sc(v) + 3) / 6) * (H - 2 * P);
     const cols = ["#2a78d6", "#eb6834", "#0c7a0c", "#8a3ffc", "#c98500"];
     const dots = rows.map((r) => `<g class="pt" data-t="${esc(r.team)}"><circle class="dotm" cx="${X(r[key][SS.x])}" cy="${Y(r[key][SS.y])}" r="6" style="fill:${cols[r[ak]]}"/>
-      <text x="${X(r[key][SS.x]) + 8}" y="${Y(r[key][SS.y]) + 4}" font-size="10.5">${esc(TEAMS[r.team] ? TEAMS[r.team].abbr : r.team)}</text></g>`).join("");
+      <text font-size="10.5" visibility="hidden">${esc(TEAMS[r.team] ? TEAMS[r.team].abbr : r.team)}</text></g>`).join("");
     $("#map").innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto"><g class="axis"><line x1="${P}" x2="${W - P}" y1="${Y(0)}" y2="${Y(0)}"/><line x1="${X(0)}" x2="${X(0)}" y1="${P}" y2="${H - P}"/></g>
       <text x="${W - P}" y="${Y(0) - 6}" text-anchor="end" font-size="11">${esc(N.dims[SS.x].name)} →</text><text x="${X(0) + 6}" y="${P - 8}" font-size="11">↑ ${esc(N.dims[SS.y].name)}</text>${dots}</svg>`;
+    // measure once the web font is in, or the labels are sized in the fallback font and collide when it swaps
+    const svg = $("#map svg");
+    document.fonts.ready.then(() => { if (svg.isConnected) placeLabels(svg, W, H, X(0), Y(0)); });
     $$("#map .pt").forEach((g) => {
       const r = rows.find((x) => x.team === g.dataset.t);
       g.addEventListener("mousemove", (e) => showTip(`<b>${esc(r.team)}</b> · ${esc(N.archetypes[r[ak]].name)}<br>${N.dims.map((d, i) => `${esc(d.name)}: ${sgn(r[key][i], 2)}`).join("<br>")}`, e));
