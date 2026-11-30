@@ -492,6 +492,34 @@ def _board_metrics(g: pd.DataFrame, score: str, espn: bool = False) -> dict:
     return out
 
 
+BLEND_W = [i / 10 for i in range(11)]          # the model's share of a blended board (0 = ESPN alone)
+
+
+def blend_vs_espn(dr: pd.DataFrame) -> dict | None:
+    """Does the model add anything to ESPN's final board? Each draft blends the two boards' ranks (among the drafted
+    players ESPN ranked) with the model share that ordered the earlier drafts best, so the share never sees the draft
+    it's graded on. Returns the pooled draft-order Spearman of the blend and of ESPN alone on the same drafts."""
+    g = dr.assign(r_m=dr.groupby("season")["draft_value"].rank(ascending=False), r_e=dr.groupby("season")["espn_ovr"].rank())
+
+    def order(x, w):
+        return (w * x["r_m"] + (1 - w) * x["r_e"]).groupby(x["season"]).rank()
+    seasons = sorted(g["season"].unique())
+    rows = []
+    for Y in seasons[2:]:                         # two earlier drafts at least to choose the share
+        past = g[g["season"] < Y]
+        w = max(BLEND_W, key=lambda w: _spear(order(past, w), past["pick_now"]))
+        cur = g[g["season"] == Y]
+        rows.append(cur.assign(_b=order(cur, w), _w=w))
+    if not rows:
+        return None
+    t = pd.concat(rows)
+    per = [(_spear(x["_b"], x["pick_now"]), _spear(x["r_e"], x["pick_now"])) for _, x in t.groupby("season")]
+    return {"n": int(len(t)), "years": [int(t["season"].min()) + 1, int(t["season"].max()) + 1],
+            "blend": _spear(t["_b"], t["pick_now"]), "espn": _spear(t["r_e"], t["pick_now"]),
+            "share": float(t.groupby("season")["_w"].first().median()), "drafts": len(per),
+            "wins": int(sum(b > e for b, e in per))}
+
+
 def summarize(gd: pd.DataFrame, gs: pd.DataFrame) -> dict:
     # the ESPN comparison only on players ESPN ranked or who were drafted, so neither side is graded on players the
     # other never considered
@@ -505,7 +533,8 @@ def summarize(gd: pd.DataFrame, gs: pd.DataFrame) -> dict:
         out["draft"]["vs_espn"] = {"n": int(len(dr)),
                                    "model": _spear(dr.groupby("season")["draft_value"].rank(ascending=False), dr["pick_now"]),
                                    "espn": _spear(dr["espn_ovr"], dr["pick_now"]),
-                                   "years": [int(dr["season"].min()) + 1, int(dr["season"].max()) + 1]}
+                                   "years": [int(dr["season"].min()) + 1, int(dr["season"].max()) + 1],
+                                   "blend": blend_vs_espn(dr)}
     ranked = gd[gd["espn_ovr"].notna()]
     if len(ranked) > 100:   # how much the model's board looks like ESPN's (among the players ESPN ranked)
         out["draft"]["agree_espn"] = _spear(ranked.groupby("season")["draft_value"].rank(ascending=False), ranked["espn_ovr"])

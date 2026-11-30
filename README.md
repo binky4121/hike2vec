@@ -215,9 +215,10 @@ NFL regular (`prospects.py`, data in `draft.py`). It's built like hoop2vec's NBA
   31 percent.
 
 Backtest: drafts 2013–2026, each board built from the season before by models trained only on earlier drafts
-(2,279 drafted players). ESPN's pre-draft overall rank is the benchmark, never an input.
+(2,279 drafted players). ESPN's final pre-draft overall rank, its big board as of the draft, is the benchmark, never
+an input.
 
-| Test | Model | Baseline | ESPN board |
+| Test | Model | Baseline | ESPN final board |
 |---|---|---|---|
 | Who gets drafted (AUC) | **0.968** | 0.881 | |
 | Who goes in the first round (AUC) | **0.984** | 0.934 | |
@@ -229,6 +230,9 @@ Backtest: drafts 2013–2026, each board built from the season before by models 
 The baseline is the same two stages as plain logistic and linear models on position, weight, class, a power-
 conference flag, and team strength. ESPN's board is built after the combine, pro days, and interviews, and it
 orders drafted players far better; the model sees box scores only, months earlier. The two boards agree at 0.57.
+Blending them doesn't help: with the model's share of the blend chosen on earlier drafts only, the blend orders the
+2015–2026 drafts at 0.81, no better than ESPN's board alone, and even with hindsight the best mix (5 percent model)
+adds 0.0005. By draft day, ESPN's board already reflects what the box scores show (`prospects.blend_vs_espn`).
 The model orders receivers and running backs best (0.58), then quarterbacks (0.54), tight ends (0.47),
 linebackers (0.43), defensive linemen (0.41), and defensive backs (0.34). Recruiting grades and a post-combine
 version were tried and left out: recruiting added nothing on top of team and school, and ESPN's combine numbers
