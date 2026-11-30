@@ -206,7 +206,32 @@ def project_starters(book: qb.QBBook, hist: dict, injuries: list[dict], qg: pd.D
                      "qb_delta": v - base if pick else 0.0, "usual_id": last, "usual_name": names.get(last),
                      "usual_status": "no longer on the roster" if gone else (status.get(last) if last else None),
                      "changed": bool(pick and last and pick != last)}
+        # the regular starter, if he's hurt and someone else is expected to start: the season simulation gives him a
+        # chance of coming back each week (qb.p_back). A healthy regular who isn't starting was benched: no comeback.
+        reg, missed = _regular_out(h, season)
+        if (reg and pick and reg != pick and on_team(reg) and status.get(reg) not in (None, "Active", "Suspended")):
+            rv, _ = book.value(reg, season)
+            detail = " ".join(i["detail"] for i in notes if i["id"] == reg)
+            res[team].update({"reg_id": reg, "reg_name": names.get(reg), "reg_status": status.get(reg),
+                              "reg_val": rv, "reg_delta": rv - base, "reg_missed": missed,
+                              "reg_ir": status.get(reg) in qb.IR_STATUSES, "reg_done": bool(qb.SEASON_OVER.search(detail)),
+                              "named": bool(named) and named[0] == pick})
     return res
+
+
+def _regular_out(h: list[tuple[int, str]], season: int) -> tuple[str | None, int]:
+    """(the team's regular starter, games he has missed in a row) if he has missed its latest games this season.
+    He's the regular if he had qb.REG_MIN of the team's qb.REG_GAMES starts up to his last one."""
+    ids = [p for _, p in h]
+    for m in range(1, len(ids) - qb.REG_GAMES + 1):
+        if h[-m][0] != season:          # an absence that started before this season doesn't count
+            break
+        reg = ids[-m - 1]
+        if reg in ids[-m:]:
+            continue
+        if ids[len(ids) - m - qb.REG_GAMES:len(ids) - m].count(reg) >= qb.REG_MIN:
+            return reg, m
+    return None, 0
 
 
 def team_states(snap_now: pd.DataFrame, finals: pd.DataFrame, season: int, elo_now: dict, kal: dict,
@@ -240,10 +265,13 @@ def team_states(snap_now: pd.DataFrame, finals: pd.DataFrame, season: int, elo_n
     return pd.DataFrame(rows)
 
 
-def pair_table(states: pd.DataFrame, pairs: list[tuple[str, str]], home, playoff, wk, travel=None) -> pd.DataFrame:
+def pair_table(states: pd.DataFrame, pairs: list[tuple[str, str]], home, playoff, wk, travel=None,
+               states_b: pd.DataFrame | None = None) -> pd.DataFrame:
+    """Feature rows for (a, b) pairs; the b side comes from states_b when given (another quarterback situation)."""
     S = states.set_index("team")
+    SB = S if states_b is None else states_b.set_index("team")
     A = S.loc[[a for a, _ in pairs]].reset_index().add_prefix("a_")
-    B = S.loc[[b for _, b in pairs]].reset_index().add_prefix("b_")
+    B = SB.loc[[b for _, b in pairs]].reset_index().add_prefix("b_")
     t = pd.concat([A, B], axis=1)
     t["home"] = np.broadcast_to(np.asarray(home, float), len(t)).copy()
     t["playoff"] = float(playoff)
@@ -257,7 +285,9 @@ def blend_predict(M: dict, meta: dict, t: pd.DataFrame) -> np.ndarray:
     return meta["w_net"] * M["net"].predict(t) + (1 - meta["w_net"]) * M["linear"].predict(t)
 
 
-def margin_matrices(M, meta, states: pd.DataFrame, season: int, wk: int, T: list[str]) -> dict[str, np.ndarray]:
+def margin_matrices(M, meta, states: pd.DataFrame, season: int, wk: int, T: list[str],
+                    states_b: pd.DataFrame | None = None) -> dict[str, np.ndarray]:
+    """Expected margin of row team vs column team; columns use states_b when given."""
     from . import geo
     pairs = [(a, b) for a in T for b in T]
     trav = np.array([geo.miles(geo.home_loc(b, season), geo.home_loc(a, season)) / 1000 for a, b in pairs])
@@ -266,7 +296,7 @@ def margin_matrices(M, meta, states: pd.DataFrame, season: int, wk: int, T: list
     for key, home, po, w, tr in (("reg_home", 1.0, 0, wk, trav), ("reg_neutral", 0.0, 0, wk, None),
                                  ("post_home", 1.0, 1, regular_weeks(season) + 2, trav),
                                  ("post_neutral", 0.0, 1, regular_weeks(season) + 4, None)):
-        t = pair_table(states, pairs, home, po, w, tr)
+        t = pair_table(states, pairs, home, po, w, tr, states_b)
         out[key] = blend_predict(M, meta, t).reshape(len(T), len(T))
         np.fill_diagonal(out[key], 0.0)
     return out
@@ -302,6 +332,8 @@ def run(mode: str = "daily"):
     kal_pre, kal = ratings.kalman(G, prior=prior)
     qg = qb.qb_games(P, G)
     qbp, book, hist = qb.pregame(qg, G, qb.draft_priors())
+    # how fast injured regular starters come back (NFL; college has no league-wide injury report)
+    qb_return = None if COLLEGE else qb.return_curve(qb.absences(qbp, G))
     log("  ratings, Elo, Kalman and quarterbacks done")
 
     # current-week snapshot (all finished games of the current season) for every week still to come
@@ -380,7 +412,7 @@ def run(mode: str = "daily"):
 
     state = dict(mode=mode, S_now=S_now, G=G, up=up, P=P, T=T, tg=tg, snaps=snaps, finals=finals, snap_now=snap_now,
                  lg_mu=lg_mu, hfa_pts=hfa_pts, elo_now=elo_now, kal=kal, qg=qg, qbp=qbp, book=book, hist=hist,
-                 starters=starters, inj=inj, M=M, M_ahead=M_ahead, meta=meta, sigma=sigma, wk_now=wk_now, events=events,
+                 starters=starters, qb_return=qb_return, inj=inj, M=M, M_ahead=M_ahead, meta=meta, sigma=sigma, wk_now=wk_now, events=events,
                  teams=teams_now, members=MEMBERS, rosters=rost)
     from . import export
     export.publish(state)

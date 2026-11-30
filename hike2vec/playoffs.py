@@ -10,6 +10,9 @@
 * Bracket: since 2020 only the 1 seed gets a bye (2 v 7, 3 v 6, 4 v 5); before, the top two did. The top
   remaining seed plays the lowest one in the divisional round; the higher seed hosts every game until the Super
   Bowl, which is neutral. Games already played are locked in.
+* Injured starters: a team whose regular quarterback is hurt gets him back on a date drawn for each simulated season
+  from his chance of being back by then (qb.p_back). Every game from that date on, playoffs included, is priced with
+  him; every game before it with the fill-in.
 """
 from __future__ import annotations
 
@@ -115,16 +118,27 @@ def seed(R: Record, rng, n_seeds: int) -> dict[str, list[int]]:
     return out
 
 
+ROUND_DAYS = (7, 14, 21, 35)      # wild card, divisional, conference, Super Bowl: days after the last regular week
+
+
+def round_dates(*frames: pd.DataFrame) -> list[pd.Timestamp]:
+    """Approximate dates of the four playoff rounds, from the last regular-season game in the frames given."""
+    d = [pd.to_datetime(f["date"], utc=True).max() for f in frames if len(f) and "date" in f]
+    last = max(d) if d else pd.Timestamp.now(tz="UTC")
+    return [last + pd.Timedelta(days=x) for x in ROUND_DAYS]
+
+
 def bracket_odds(seeds: dict[str, list[int]], win_p, n_seeds: int, rng, played: dict | None = None):
-    """Play one bracket. win_p(i, j, neutral) -> P(i beats j) with i hosting unless neutral. ``played`` maps
-    frozenset({i, j}) -> winner for games already played. Returns reached[round] sets and the champion."""
+    """Play one bracket. win_p(i, j, neutral, rnd) -> P(i beats j) with i hosting unless neutral, in round rnd (0 wild
+    card, 1 divisional, 2 conference, 3 Super Bowl). ``played`` maps frozenset({i, j}) -> winner for games already
+    played. Returns reached[round] sets and the champion."""
     played = played or {}
 
-    def game(i, j, neutral=False):
+    def game(i, j, rnd, neutral=False):
         k = frozenset((i, j))
         if k in played:
             return played[k]
-        return i if rng.random() < win_p(i, j, neutral) else j
+        return i if rng.random() < win_p(i, j, neutral, rnd) else j
     reached = {"div": set(), "conf": set(), "sb": set()}
     champs = {}
     for conf, s in seeds.items():
@@ -132,29 +146,33 @@ def bracket_odds(seeds: dict[str, list[int]], win_p, n_seeds: int, rng, played: 
         alive = list(s[:byes])
         pairs = [(byes + k, n_seeds - 1 - k) for k in range((n_seeds - byes) // 2)]
         for a, b in pairs:
-            alive.append(game(s[a], s[b]))
+            alive.append(game(s[a], s[b], 0))
         order = {t: r for r, t in enumerate(s)}
         alive.sort(key=lambda t: order[t])
         reached["div"].update(alive)
         if len(alive) == 4:
-            w1 = game(alive[0], alive[3])
-            w2 = game(alive[1], alive[2])
+            w1 = game(alive[0], alive[3], 1)
+            w2 = game(alive[1], alive[2], 1)
         else:
             w1, w2 = alive[0], alive[1]
         two = sorted([w1, w2], key=lambda t: order[t])
         reached["conf"].update(two)
-        champs[conf] = game(two[0], two[1])
+        champs[conf] = game(two[0], two[1], 2)
         reached["sb"].add(champs[conf])
     a, n = champs["AFC"], champs["NFC"]
-    winner = game(a, n, neutral=True)
+    winner = game(a, n, 3, neutral=True)
     return reached, winner
 
 
 def simulate(done: pd.DataFrame, remaining: pd.DataFrame, margin_fn, sigma: float, tau: dict[str, float],
              season: int, n_sims: int = 10000, official_seeds: dict | None = None, played_post: dict | None = None,
-             seed_rng: int = 7) -> dict:
-    """done / remaining: regular-season games (home_id, away_id, margin for done). margin_fn(home, away, neutral,
-    playoff) -> expected home margin. tau: per-team strength uncertainty (points)."""
+             seed_rng: int = 7, back: dict | None = None) -> dict:
+    """done / remaining: regular-season games (home_id, away_id, margin for done, date). margin_fn(home, away,
+    neutral, playoff) -> expected home margin. tau: per-team strength uncertainty (points).
+
+    back: team -> f(date), the chance its injured regular quarterback is back by that date. Each simulated season
+    draws one return date per team, so a starter who's back stays back. margin_fn then also takes two flags, whether
+    the home and the away side have their regular back."""
     from .config import playoff_seeds
     n_seeds = playoff_seeds(season)
     rng = np.random.default_rng(seed_rng)
@@ -166,14 +184,32 @@ def simulate(done: pd.DataFrame, remaining: pd.DataFrame, margin_fn, sigma: floa
     rem = [(IDX[r.home_id], IDX[r.away_id], bool(r.neutral)) for r in remaining.itertuples()
            if r.home_id in IDX and r.away_id in IDX]
     m_rem = np.array([margin_fn(TEAMS[h], TEAMS[a], n, False) for h, a, n in rem])
+    back = {t: f for t, f in (back or {}).items() if t in IDX}
+    if back:
+        dates = [pd.Timestamp(r.date) for r in remaining.itertuples() if r.home_id in IDX and r.away_id in IDX]
+        dates = [d.tz_localize("UTC") if d.tzinfo is None else d for d in dates]
+
+        def avail(i, d):
+            return back[TEAMS[i]](d) if TEAMS[i] in back else 0.0
+        # chance each side's regular is back for each remaining game, and margins for the four combinations
+        F_h = np.array([avail(h, d) for (h, _, _), d in zip(rem, dates)])
+        F_a = np.array([avail(a, d) for (_, a, _), d in zip(rem, dates)])
+        m4 = np.array([[[margin_fn(TEAMS[h], TEAMS[a], n, False, x, y) for y in (False, True)] for x in (False, True)]
+                       for h, a, n in rem]).reshape(len(rem), 2, 2)
+        rd = round_dates(done, remaining)
+        F_r = np.array([[avail(i, d) for d in rd] for i in range(N)])        # team x playoff round
     # playoff matrices: P(i beats j) with i hosting / at a neutral site
-    MH = np.zeros((N, N))
-    MN = np.zeros((N, N))
-    for i in range(N):
-        for j in range(N):
-            if i != j:
-                MH[i, j] = margin_fn(TEAMS[i], TEAMS[j], False, True)
-                MN[i, j] = margin_fn(TEAMS[i], TEAMS[j], True, True)
+    # (row team has its regular back, column team has its regular back) -> margin matrix
+    MH = np.zeros((2, 2, N, N))
+    MN = np.zeros((2, 2, N, N))
+    for x in ((False,) if not back else (False, True)):
+        for y in ((False,) if not back else (False, True)):
+            extra = (x, y) if back else ()
+            for i in range(N):
+                for j in range(N):
+                    if i != j:
+                        MH[int(x), int(y), i, j] = margin_fn(TEAMS[i], TEAMS[j], False, True, *extra)
+                        MN[int(x), int(y), i, j] = margin_fn(TEAMS[i], TEAMS[j], True, True, *extra)
     tau_v = np.array([tau.get(t, 3.0) for t in TEAMS])
     from scipy.stats import norm
     wins = np.zeros((n_sims, N))
@@ -182,10 +218,12 @@ def simulate(done: pd.DataFrame, remaining: pd.DataFrame, margin_fn, sigma: floa
     hi, ai = (np.array([x[0] for x in rem], int), np.array([x[1] for x in rem], int)) if rem else (np.zeros(0, int),) * 2
     for s in range(n_sims):
         z = rng.normal(0, 1, N) * tau_v
+        u = rng.random(N) if back else None          # this season's return draw for each team's injured regular
         R = base.copy()
         if len(rem):
             sg = np.sqrt(np.maximum(sigma ** 2 - tau_v[hi] ** 2 - tau_v[ai] ** 2, 25))
-            p = norm.cdf((m_rem + z[hi] - z[ai]) / sg)
+            m = m4[np.arange(len(rem)), (u[hi] < F_h).astype(int), (u[ai] < F_a).astype(int)] if back else m_rem
+            p = norm.cdf((m + z[hi] - z[ai]) / sg)
             res = (rng.random(len(rem)) < p).astype(float)
             for (h, a, _), x in zip(rem, res):
                 R.add(h, a, x)
@@ -201,8 +239,11 @@ def simulate(done: pd.DataFrame, remaining: pd.DataFrame, margin_fn, sigma: floa
                     cnt["bye"][t] += 1
         sgp = np.sqrt(max(sigma ** 2 - 2 * 9.0, 25))
 
-        def win_p(i, j, neutral, z=z, sgp=sgp):
-            m = (MN if neutral else MH)[i, j] + z[i] - z[j]
+        q_r = (u[:, None] < F_r).astype(int) if back else None      # team x round: regular back?
+
+        def win_p(i, j, neutral, rnd, z=z, sgp=sgp, q_r=q_r):
+            qi, qj = (q_r[i, rnd], q_r[j, rnd]) if q_r is not None else (0, 0)
+            m = (MN if neutral else MH)[qi, qj, i, j] + z[i] - z[j]
             return float(norm.cdf(m / sgp))
         reached, champ = bracket_odds(sd, win_p, n_seeds, rng, played_post)
         for k, key in (("div", "r_div"), ("conf", "r_conf"), ("sb", "r_sb")):
