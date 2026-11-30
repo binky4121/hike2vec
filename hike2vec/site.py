@@ -173,7 +173,6 @@ def league_page(league: str, S: dict | None = None) -> str:
 {nav(league)}
       </nav>
       <div class="top-right">
-        <span class="updated" id="updated"></span>
         {switcher(league)}
         {THEME_BTN}
       </div>
@@ -182,6 +181,7 @@ def league_page(league: str, S: dict | None = None) -> str:
   <main class="wrap" id="app">{crawl_summary(league, S)}<div class="loading">Loading…</div></main>
   <footer class="wrap footer">
     <span>hike2vec · {L['full']} · refreshed daily · free public data: {L['src']}</span>
+    <span class="updated" id="updated">{("Updated " + html.escape(str(S["updated"]))) if S.get("updated") else ""}</span>
     <a href="https://github.com/mkearney/hike2vec">source</a>
   </footer>
   <div id="tooltip" class="tooltip" role="tooltip"></div>
