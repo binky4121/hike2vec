@@ -215,9 +215,10 @@ NFL regular (`prospects.py`, data in `draft.py`). It's built like hoop2vec's NBA
   31 percent.
 
 Backtest: drafts 2013–2026, each board built from the season before by models trained only on earlier drafts
-(2,279 drafted players). ESPN's pre-draft overall rank is the benchmark, never an input.
+(2,279 drafted players). ESPN's final pre-draft overall rank, its big board as of the draft, is the benchmark, never
+an input.
 
-| Test | Model | Baseline | ESPN board |
+| Test | Model | Baseline | ESPN final board |
 |---|---|---|---|
 | Who gets drafted (AUC) | **0.968** | 0.881 | |
 | Who goes in the first round (AUC) | **0.984** | 0.934 | |
