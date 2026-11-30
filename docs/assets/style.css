@@ -483,6 +483,26 @@ table.zones td:first-child { min-width: 128px; }
 .post-grid h4 { margin: 0 0 6px; font-size: 11px; color: var(--text-3); text-transform: uppercase; letter-spacing: .08em; }
 .lb-nm { display: flex; flex-direction: column; line-height: 1.25; max-width: none !important; }
 .lb-nm b, .lb-nm .small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Prospects: column labels over each top-10 board, and the two boards share row tracks (CSS subgrid), so their rows line
+   up side by side however long each note runs. Each card is 13 rows: title, note, labels, ten players. */
+.db-row { grid-template-columns: 22px minmax(0, 1fr) repeat(3, 52px) !important; }
+.db-p { text-align: right; color: var(--text-2); }
+.db-p.lead { color: var(--text); font-weight: 600; }
+.pros-head span { font-size: 11px; color: var(--text-3); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; text-align: right; white-space: nowrap; }
+.pros-head .span { grid-column: 2 / -1; }
+@supports (grid-template-rows: subgrid) {
+  .pros-pair { row-gap: 0; }
+  .pros-pair > .card { display: grid; grid-template-rows: subgrid; grid-row: span 13; row-gap: 0; align-content: start; }
+  .pros-pair > .card > .note { align-self: start; }
+}
+@media (max-width: 860px) { .pros-pair > .card + .card { margin-top: 16px; } }
+@media (max-width: 640px) {
+  /* phones: the school is already under each name, so the logo goes and the name gets the room */
+  .pros-pair > .card { padding: 16px 14px; }
+  .pros-pair .db-row { grid-template-columns: 18px minmax(0, 1fr) repeat(3, 44px) !important; gap: 6px; }
+  .pros-pair .teamcell .logo { display: none; }
+  .pros-head span { font-size: 11px; letter-spacing: 0; text-transform: none; }      /* small caps are too wide for these columns */
+}
 
 /* static team pages (site.py team_page): one per team, for search engines and shared links */
 .team-static { padding-top: 24px; padding-bottom: 32px; }

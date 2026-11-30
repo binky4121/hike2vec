@@ -548,16 +548,21 @@
     const d = await get("prospects.json", true);
     if (!d) { app.innerHTML = `<div class="card">No prospect board yet. The daily pipeline may not have run.</div>`; return; }
     const P = d.players;
-    const top = (key, title, note, show, keep = () => true) => `<div class="card"><h2>${title}</h2><p class="note" style="margin-top:-4px">${note}</p>${P.filter(keep).sort((a, b) => key === "board" ? a.board - b.board : b[key] - a[key]).slice(0, 10).map((p, i) => `
-        <div class="odds-row lb-row"><span class="faint num">${i + 1}</span>
+    // the two top-10 boards: title, note, column labels, ten rows (13 rows each, which the CSS lines up side by side)
+    const top = (key, title, note, head, show, keep = () => true, cls = "lb-row") => `<div class="card"><h2>${title}</h2><p class="note" style="margin-top:-4px">${note}</p>
+        ${head}${P.filter(keep).sort((a, b) => key === "board" ? a.board - b.board : b[key] - a[key]).slice(0, 10).map((p, i) => `
+        <div class="odds-row ${cls}"><span class="faint num">${i + 1}</span>
           <span class="teamcell" style="font-weight:500">${logo(TEAMS[p.team])}<span class="nm lb-nm"><b>${esc(p.name)}</b><span class="faint small">${esc(p.bio_pos || p.pos)} · ${esc(p.cls || "")} · ${esc(p.team || "")}</span></span></span>
           ${show(p)}</div>`).join("")}</div>`;
-    const tierCells = (p) => `<span class="num small faint lb-bar" style="text-align:right">${pct(p.p10)} · ${pct(p.p32)}</span><span class="num" style="text-align:right;font-weight:600">${pct(p.p100)}</span>`;
+    const tierCells = (p) => [p.p10, p.p32, p.p100].map((v, i) => `<span class="num db-p${i === 2 ? " lead" : ""}">${pct(v)}</span>`).join("");
+    const tierHead = `<div class="odds-row db-row db-head pros-head"><span></span><span></span><span>Top 10</span><span>1st rd</span><span>Top 100</span></div>`;
+    const nflHead = `<div class="odds-row lb-row pros-head"><span class="span">Chance he becomes an NFL regular</span></div>`;
     app.innerHTML = `
       <div class="page-head"><div><h1>${d.draft_year} NFL Draft Prospects</h1>
         <p class="sub">Two models built on every Division I player-season since 2008. The <b>draft model</b> predicts where college players will be picked next spring. The <b>NFL model</b> predicts who becomes an NFL regular: a box-score line in at least half of his team's games over his first ${d.window} NFL seasons. Both learn only from finished drafts and careers and are checked on drafts they never saw, against ESPN's own pre-draft board. Offensive linemen have no individual stats in public box scores, so they aren't on the board, and the model can't see the combine, interviews or medicals.</p></div>${art("neural")}</div>
-      <div class="grid g2">${top("board", "Projected draft order", "Ranked by the chance he's drafted and how high he'd go. Small numbers: top 10 · first round; bold: top 100.", tierCells)}
-        ${top("p_success", "Best NFL bets", `P(NFL regular in his first ${d.window} seasons), among players eligible for the ${d.draft_year} draft`, (p) => `<span class="lb-bar"></span><span class="num" style="text-align:right;font-weight:600">${pct(p.p_success)}</span>`, (p) => p.eligible !== false)}</div>
+      <div class="grid g2 pros-pair">${top("board", "Projected draft order", "Ranked by the chance he's drafted and how high he'd go. Columns: chance of going in each range.", tierHead, tierCells, undefined, "db-row")}
+        ${top("p_success", "Best NFL bets", `Among players eligible for the ${d.draft_year} draft. A regular has a box-score line in half his team's games over his first ${d.window} NFL seasons.`, nflHead,
+              (p) => `<span class="lb-bar"></span><span class="num" style="text-align:right;font-weight:600">${pct(p.p_success)}</span>`, (p) => p.eligible !== false)}</div>
       <div class="section controls">
         <input type="search" id="xq" placeholder="Search prospects or schools…" style="width:230px" value="${esc(XF.q)}" aria-label="Search prospects">
         <select id="xpos" aria-label="Position"><option value="">All positions</option>${Object.entries(XPOS).map(([k, v]) => `<option value="${k}" ${k === XF.pos ? "selected" : ""}>${v}</option>`).join("")}</select>
